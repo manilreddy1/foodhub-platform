@@ -14,6 +14,20 @@ const RULES_PATH = resolve(__dirname, "../../firestore.rules");
 
 let testEnv;
 
+/**
+ * Seed documents while security rules are disabled.
+ * Reuses a single `ctx.firestore()` instance per context so Firestore SDK
+ * does not throw `Firestore has already been started`.
+ */
+async function seedDocs(docsMap) {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        for (const [docPath, data] of Object.entries(docsMap)) {
+            await setDoc(doc(db, docPath), data);
+        }
+    });
+}
+
 before(async () => {
     testEnv = await initializeTestEnvironment({
         projectId: "demo-foodhub",
@@ -74,14 +88,14 @@ describe("FoodHub Firestore Security Rules", () => {
     });
 
     it("prevents pending delivery partner applications from reading or claiming open orders", async () => {
-        await testEnv.withSecurityRulesDisabled(async (ctx) => {
-            await setDoc(doc(ctx.firestore(), "orders/ord-open"), {
+        await seedDocs({
+            "orders/ord-open": {
                 customerId: "cust-a",
                 restaurantId: "rest-1",
                 status: "READY_FOR_PICKUP",
                 totalAmount: 250,
                 deliveryPartnerId: "",
-            });
+            },
         });
 
         const attackerDb = testEnv.authenticatedContext("attacker-1").firestore();
@@ -104,26 +118,26 @@ describe("FoodHub Firestore Security Rules", () => {
     });
 
     it("isolates orders, nested in-order chats, and private customer OTPs", async () => {
-        await testEnv.withSecurityRulesDisabled(async (ctx) => {
-            await setDoc(doc(ctx.firestore(), "orders/ord-1"), {
+        await seedDocs({
+            "orders/ord-1": {
                 customerId: "cust-a",
                 restaurantId: "rest-1",
                 deliveryPartnerId: "drv-1",
                 status: "OUT_FOR_DELIVERY",
                 totalAmount: 250,
-            });
-            await setDoc(doc(ctx.firestore(), "orders/ord-1/chats/msg-1"), {
+            },
+            "orders/ord-1/chats/msg-1": {
                 senderId: "cust-a",
                 text: "Please ring the bell",
-            });
-            await setDoc(doc(ctx.firestore(), "users/cust-a/order_otps/ord-1"), {
+            },
+            "users/cust-a/order_otps/ord-1": {
                 otp: "4829",
                 orderId: "ord-1",
-            });
-            await setDoc(doc(ctx.firestore(), "order_secrets/ord-1"), {
+            },
+            "order_secrets/ord-1": {
                 deliveryOtp: "4829",
                 attempts: 0,
-            });
+            },
         });
 
         const custADb = testEnv.authenticatedContext("cust-a").firestore();
@@ -158,12 +172,12 @@ describe("FoodHub Firestore Security Rules", () => {
     });
 
     it("prevents customers from approving restaurants or editing menus", async () => {
-        await testEnv.withSecurityRulesDisabled(async (ctx) => {
-            await setDoc(doc(ctx.firestore(), "restaurants/rest-1"), {
+        await seedDocs({
+            "restaurants/rest-1": {
                 ownerUid: "owner-1",
                 approvalStatus: "PENDING",
                 approved: false,
-            });
+            },
         });
 
         const custDb = testEnv.authenticatedContext("cust-1").firestore();
@@ -179,20 +193,20 @@ describe("FoodHub Firestore Security Rules", () => {
     });
 
     it("enforces Cloud Functions for order claiming and delivery OTP completion", async () => {
-        await testEnv.withSecurityRulesDisabled(async (ctx) => {
-            await setDoc(doc(ctx.firestore(), "delivery_partners/drv-1"), {
+        await seedDocs({
+            "delivery_partners/drv-1": {
                 partnerId: "drv-1",
                 aadhaarNumber: "123456789012",
                 approvalStatus: "APPROVED",
                 isOnline: true,
-            });
-            await setDoc(doc(ctx.firestore(), "orders/ord-2"), {
+            },
+            "orders/ord-2": {
                 customerId: "cust-1",
                 restaurantId: "rest-1",
                 deliveryPartnerId: "",
                 status: "READY_FOR_PICKUP",
                 totalAmount: 300,
-            });
+            },
         });
 
         const custDb = testEnv.authenticatedContext("cust-1").firestore();
@@ -244,39 +258,39 @@ describe("FoodHub Firestore Security Rules", () => {
     });
 
     it("rejects invalid status transition jumps by delivery partners and restaurants", async () => {
-        await testEnv.withSecurityRulesDisabled(async (ctx) => {
-            await setDoc(doc(ctx.firestore(), "delivery_partners/drv-1"), {
+        await seedDocs({
+            "delivery_partners/drv-1": {
                 partnerId: "drv-1",
                 approvalStatus: "APPROVED",
                 isOnline: true,
-            });
-            await setDoc(doc(ctx.firestore(), "restaurants/rest-1"), {
+            },
+            "restaurants/rest-1": {
                 ownerUid: "owner-1",
                 approvalStatus: "APPROVED",
                 approved: true,
-            });
-            await setDoc(doc(ctx.firestore(), "orders/ord-placed"), {
+            },
+            "orders/ord-placed": {
                 customerId: "cust-1",
                 restaurantId: "rest-1",
                 deliveryPartnerId: "drv-1",
                 status: "PLACED",
                 totalAmount: 200,
-            });
-            await setDoc(doc(ctx.firestore(), "orders/ord-ofd"), {
+            },
+            "orders/ord-ofd": {
                 customerId: "cust-1",
                 restaurantId: "rest-1",
                 deliveryPartnerId: "drv-1",
                 status: "OUT_FOR_DELIVERY",
                 totalAmount: 200,
-            });
-            await setDoc(doc(ctx.firestore(), "orders/ord-done"), {
+            },
+            "orders/ord-done": {
                 customerId: "cust-1",
                 restaurantId: "rest-1",
                 deliveryPartnerId: "drv-1",
                 status: "DELIVERED",
                 deliveryOtpConfirmed: true,
                 totalAmount: 200,
-            });
+            },
         });
 
         const drvDb = testEnv.authenticatedContext("drv-1").firestore();
@@ -296,22 +310,22 @@ describe("FoodHub Firestore Security Rules", () => {
     });
 
     it("enforces immediate access denial upon custom-claim revocation", async () => {
-        await testEnv.withSecurityRulesDisabled(async (ctx) => {
-            await setDoc(doc(ctx.firestore(), "restaurants/rest-1"), {
+        await seedDocs({
+            "restaurants/rest-1": {
                 ownerUid: "owner-1",
                 approvalStatus: "PENDING",
                 approved: false,
-            });
-            await setDoc(doc(ctx.firestore(), "audit_logs/log-1"), {
+            },
+            "audit_logs/log-1": {
                 action: "BOOT",
-            });
-            await setDoc(doc(ctx.firestore(), "orders/ord-open"), {
+            },
+            "orders/ord-open": {
                 customerId: "cust-1",
                 restaurantId: "rest-1",
                 deliveryPartnerId: "",
                 status: "READY_FOR_PICKUP",
                 totalAmount: 180,
-            });
+            },
         });
 
         // Admin custom claim active -> allowed
@@ -333,26 +347,26 @@ describe("FoodHub Firestore Security Rules", () => {
     });
 
     it("blocks deactivated or offline delivery partners from reading or progressing orders", async () => {
-        await testEnv.withSecurityRulesDisabled(async (ctx) => {
-            await setDoc(doc(ctx.firestore(), "delivery_partners/drv-1"), {
+        await seedDocs({
+            "delivery_partners/drv-1": {
                 partnerId: "drv-1",
                 approvalStatus: "APPROVED",
                 isOnline: true,
-            });
-            await setDoc(doc(ctx.firestore(), "orders/ord-open"), {
+            },
+            "orders/ord-open": {
                 customerId: "cust-1",
                 restaurantId: "rest-1",
                 deliveryPartnerId: "",
                 status: "READY_FOR_PICKUP",
                 totalAmount: 220,
-            });
-            await setDoc(doc(ctx.firestore(), "orders/ord-assigned"), {
+            },
+            "orders/ord-assigned": {
                 customerId: "cust-1",
                 restaurantId: "rest-1",
                 deliveryPartnerId: "drv-1",
                 status: "DELIVERY_ASSIGNED",
                 totalAmount: 220,
-            });
+            },
         });
 
         const drvDb = testEnv.authenticatedContext("drv-1", { role: "DELIVERY_PARTNER" }).firestore();

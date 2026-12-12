@@ -15,46 +15,47 @@ service cloud.firestore {
 
     function isAdmin() {
       return isAuthenticated() && (
-        request.auth.token.get('admin', false) == true ||
-        request.auth.token.get('role', '') == 'SUPER_ADMIN' ||
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        ('role' in request.auth.token && request.auth.token.role == 'SUPER_ADMIN') ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true)
       );
     }
 
-    // Delivery partner privileges require either a trusted custom claim OR an
-    // admin-approved partner profile (pending/suspended applications never grant access).
+    function hasDeliveryPartnerClaim() {
+      return 'role' in request.auth.token && request.auth.token.role == 'DELIVERY_PARTNER';
+    }
+
+    function hasAnyPartnerDoc() {
+      return exists(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)) ||
+             exists(/databases/$(database)/documents/deliveryPartners/$(request.auth.uid));
+    }
+
+    // Delivery partner privileges require either an admin-approved partner profile
+    // or a trusted custom claim (when no partner doc overrides status).
     function isApprovedPartnerDoc(col) {
       return exists(/databases/$(database)/documents/$(col)/$(request.auth.uid)) &&
              get(/databases/$(database)/documents/$(col)/$(request.auth.uid)).data.get('approvalStatus', 'PENDING') == 'APPROVED';
     }
 
-    function isDeactivatedPartnerDoc(col) {
-      return exists(/databases/$(database)/documents/$(col)/$(request.auth.uid)) &&
-             get(/databases/$(database)/documents/$(col)/$(request.auth.uid)).data.get('approvalStatus', 'PENDING') != 'APPROVED';
+    function isOnlineApprovedPartnerDoc(col) {
+      return isApprovedPartnerDoc(col) &&
+             get(/databases/$(database)/documents/$(col)/$(request.auth.uid)).data.get('isOnline', false) == true;
     }
 
     function isDeliveryPartner() {
       return isAuthenticated() && (
         isApprovedPartnerDoc('delivery_partners') ||
         isApprovedPartnerDoc('deliveryPartners') ||
-        (request.auth.token.get('role', '') == 'DELIVERY_PARTNER' &&
-         !isDeactivatedPartnerDoc('delivery_partners') &&
-         !isDeactivatedPartnerDoc('deliveryPartners'))
+        (hasDeliveryPartnerClaim() && !hasAnyPartnerDoc())
       );
     }
 
     function isPartnerOnlineAndApproved() {
       return isAuthenticated() && (
-        (exists(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)).data.get('approvalStatus', 'PENDING') == 'APPROVED' &&
-         get(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)).data.get('isOnline', false) == true) ||
-        (exists(/databases/$(database)/documents/deliveryPartners/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/deliveryPartners/$(request.auth.uid)).data.get('approvalStatus', 'PENDING') == 'APPROVED' &&
-         get(/databases/$(database)/documents/deliveryPartners/$(request.auth.uid)).data.get('isOnline', false) == true) ||
-        (request.auth.token.get('role', '') == 'DELIVERY_PARTNER' &&
-         !isDeactivatedPartnerDoc('delivery_partners') &&
-         !isDeactivatedPartnerDoc('deliveryPartners'))
+        isOnlineApprovedPartnerDoc('delivery_partners') ||
+        isOnlineApprovedPartnerDoc('deliveryPartners') ||
+        (hasDeliveryPartnerClaim() && !hasAnyPartnerDoc())
       );
     }
 
@@ -166,8 +167,9 @@ service cloud.firestore {
     function isPartnerSelfOrPhone(partnerId, data) {
       return isOwner(partnerId) || (
         isAuthenticated() &&
-        request.auth.token.get('phone_number', '') != '' &&
-        data.get('phone', '').replace(' ', '') == request.auth.token.get('phone_number', '')
+        'phone_number' in request.auth.token &&
+        request.auth.token.phone_number != null &&
+        data.get('phone', '').replace(' ', '') == request.auth.token.phone_number
       );
     }
 
