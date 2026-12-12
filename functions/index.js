@@ -8,6 +8,9 @@ if (!admin.apps.length) {
 
 const MAX_DISPATCH_RADIUS_KM = 15;
 const MAX_OTP_ATTEMPTS = 5;
+const OTP_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
+const MAX_OTP_RESENDS = 5;
 
 function haversineKm(lat1, lng1, lat2, lng2) {
     const toRad = (deg) => (deg * Math.PI) / 180;
@@ -24,10 +27,66 @@ function hasValidCoords(lat, lng) {
     return typeof lat === "number" && typeof lng === "number" && (lat !== 0 || lng !== 0);
 }
 
+async function sendCustomerOtpPush({ db, messaging, customerId, orderId, otp, serverTimestamp }) {
+    const customerDoc = await db.collection("users").doc(customerId).get();
+    const customerFcmToken = customerDoc.exists ? customerDoc.data()?.fcmToken : null;
+
+    let fcmMeta;
+    if (!customerFcmToken) {
+        fcmMeta = { fcmDeliveryStatus: "SKIPPED_NO_TOKEN", fcmError: null };
+    } else {
+        try {
+            const messageId = await messaging.send({
+                notification: {
+                    title: "Your FoodHub Delivery OTP",
+                    body: `Share OTP ${otp} with your delivery partner upon arrival for Order #${orderId}.`,
+                },
+                data: {
+                    orderId: String(orderId),
+                    type: "DELIVERY_OTP",
+                    deliveryOtp: otp,
+                },
+                token: customerFcmToken,
+                android: {
+                    priority: "high",
+                    notification: {
+                        channelId: "high_priority_orders",
+                        sound: "default",
+                    },
+                },
+            });
+            fcmMeta = {
+                fcmDeliveryStatus: "SENT",
+                fcmMessageId: String(messageId || ""),
+                fcmError: null,
+            };
+        } catch (error) {
+            console.error(`Error sending OTP notification to customer ${customerId}:`, error);
+            fcmMeta = {
+                fcmDeliveryStatus: "FAILED",
+                fcmError: String(error?.message || "FCM delivery failed"),
+                fcmFailedAt: serverTimestamp(),
+            };
+        }
+    }
+
+    await Promise.all([
+        db.collection("order_secrets").doc(orderId).set(fcmMeta, { merge: true }),
+        db
+            .collection("users")
+            .doc(customerId)
+            .collection("order_otps")
+            .doc(orderId)
+            .set(fcmMeta, { merge: true }),
+    ]);
+
+    return fcmMeta;
+}
+
 /**
  * Core handler for order creation:
- * 1) Generates a server-side 4-digit delivery OTP in private `order_secrets/{orderId}`.
- * 2) Delivers the OTP privately to the customer via `users/{customerId}/order_otps/{orderId}` and FCM.
+ * 1) Generates a server-side 4-digit delivery OTP with expiry in `order_secrets/{orderId}`.
+ * 2) Delivers the OTP privately to `users/{customerId}/order_otps/{orderId}` + FCM and tracks delivery status.
  * 3) Notifies the restaurant via FCM.
  */
 async function handleOrderCreated(snap, context, deps = {}) {
@@ -35,6 +94,7 @@ async function handleOrderCreated(snap, context, deps = {}) {
     const messaging = deps.messaging || admin.messaging();
     const serverTimestamp = deps.serverTimestamp || admin.firestore.FieldValue.serverTimestamp;
     const randomInt = deps.randomInt || crypto.randomInt;
+    const now = typeof deps.now === "function" ? deps.now() : Date.now();
 
     const order = (typeof snap.data === "function" ? snap.data() : snap) || {};
     const orderId = context?.params?.orderId;
@@ -47,10 +107,16 @@ async function handleOrderCreated(snap, context, deps = {}) {
     }
 
     const serverOtp = String(randomInt(1000, 10000));
+    const expiresAt = now + OTP_TTL_MS;
+
     const writes = [
         db.collection("order_secrets").doc(orderId).set({
             deliveryOtp: serverOtp,
             attempts: 0,
+            resendCount: 0,
+            lastSentAt: now,
+            expiresAt,
+            invalidated: false,
             createdAt: serverTimestamp(),
         }),
     ];
@@ -66,6 +132,9 @@ async function handleOrderCreated(snap, context, deps = {}) {
                     otp: serverOtp,
                     orderId: String(orderId),
                     verified: false,
+                    expiresAt,
+                    resendCount: 0,
+                    lastSentAt: now,
                     createdAt: serverTimestamp(),
                 })
         );
@@ -73,48 +142,29 @@ async function handleOrderCreated(snap, context, deps = {}) {
 
     await Promise.all(writes);
 
-    // Send OTP push notification to Customer if registered for FCM
+    let fcmMeta = null;
     if (customerId && typeof customerId === "string") {
-        const customerDoc = await db.collection("users").doc(customerId).get();
-        const customerFcmToken = customerDoc.exists ? customerDoc.data()?.fcmToken : null;
-        if (customerFcmToken) {
-            try {
-                await messaging.send({
-                    notification: {
-                        title: "Your FoodHub Delivery OTP",
-                        body: `Share OTP ${serverOtp} with your delivery partner upon arrival for Order #${orderId}.`,
-                    },
-                    data: {
-                        orderId: String(orderId),
-                        type: "DELIVERY_OTP",
-                        deliveryOtp: serverOtp,
-                    },
-                    token: customerFcmToken,
-                    android: {
-                        priority: "high",
-                        notification: {
-                            channelId: "high_priority_orders",
-                            sound: "default",
-                        },
-                    },
-                });
-            } catch (error) {
-                console.error(`Error sending OTP notification to customer ${customerId}:`, error);
-            }
-        }
+        fcmMeta = await sendCustomerOtpPush({
+            db,
+            messaging,
+            customerId,
+            orderId,
+            otp: serverOtp,
+            serverTimestamp,
+        });
     }
 
     // Notify Restaurant
     const restaurantDoc = await db.collection("restaurants").doc(restaurantId).get();
     if (!restaurantDoc.exists) {
         console.warn(`Restaurant ${restaurantId} not found for order ${orderId}.`);
-        return null;
+        return { orderId, otpDelivered: Boolean(customerId), fcmMeta };
     }
 
     const fcmToken = restaurantDoc.data()?.fcmToken;
     if (!fcmToken) {
         console.log(`Restaurant ${restaurantId} has no FCM token registered.`);
-        return null;
+        return { orderId, otpDelivered: Boolean(customerId), fcmMeta };
     }
 
     try {
@@ -140,7 +190,112 @@ async function handleOrderCreated(snap, context, deps = {}) {
     } catch (error) {
         console.error(`Error pushing notification to restaurant ${restaurantId}:`, error);
     }
-    return { orderId, otpDelivered: Boolean(customerId) };
+    return { orderId, otpDelivered: Boolean(customerId), fcmMeta };
+}
+
+/**
+ * Resend/rotate customer delivery OTP with cooldown and rate limiting.
+ */
+async function handleResendDeliveryOtp(data, context, deps = {}) {
+    const db = deps.db || admin.firestore();
+    const messaging = deps.messaging || admin.messaging();
+    const serverTimestamp = deps.serverTimestamp || admin.firestore.FieldValue.serverTimestamp;
+    const HttpsError = deps.HttpsError || functions.https.HttpsError;
+    const randomInt = deps.randomInt || crypto.randomInt;
+    const now = typeof deps.now === "function" ? deps.now() : Date.now();
+
+    if (!context?.auth?.uid) {
+        throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+
+    const uid = context.auth.uid;
+    const orderId = typeof data?.orderId === "string" ? data.orderId.trim() : "";
+    if (!orderId) {
+        throw new HttpsError("invalid-argument", "orderId is required.");
+    }
+
+    const orderRef = db.collection("orders").doc(orderId);
+    const secretRef = db.collection("order_secrets").doc(orderId);
+    const customerOtpRef = db.collection("users").doc(uid).collection("order_otps").doc(orderId);
+
+    const newOtp = String(randomInt(1000, 10000));
+    const expiresAt = now + OTP_TTL_MS;
+
+    const txResult = await db.runTransaction(async (tx) => {
+        const [orderSnap, secretSnap] = await Promise.all([tx.get(orderRef), tx.get(secretRef)]);
+        if (!orderSnap.exists) {
+            return { ok: false, code: "not-found", message: "Order not found." };
+        }
+        const order = orderSnap.data() || {};
+        if (order.customerId !== uid) {
+            return { ok: false, code: "permission-denied", message: "Only the order customer can request an OTP resend." };
+        }
+        if (["DELIVERED", "CANCELLED"].includes(order.status) || order.deliveryOtpConfirmed === true) {
+            return { ok: false, code: "failed-precondition", message: "Cannot resend OTP for a completed or cancelled order." };
+        }
+
+        const secretData = secretSnap.exists ? secretSnap.data() : {};
+        const resendCount = secretData.resendCount || 0;
+        const lastSentAt = secretData.lastSentAt || 0;
+
+        if (resendCount >= MAX_OTP_RESENDS) {
+            return { ok: false, code: "resource-exhausted", message: "Maximum OTP resend limit reached for this order." };
+        }
+        if (lastSentAt > 0 && now - lastSentAt < OTP_RESEND_COOLDOWN_MS) {
+            const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - lastSentAt)) / 1000);
+            return { ok: false, code: "resource-exhausted", message: `Please wait ${waitSec}s before requesting another OTP.` };
+        }
+
+        const nextResendCount = resendCount + 1;
+        tx.set(
+            secretRef,
+            {
+                deliveryOtp: newOtp,
+                attempts: 0,
+                resendCount: nextResendCount,
+                lastSentAt: now,
+                expiresAt,
+                invalidated: false,
+                updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+        );
+        tx.set(
+            customerOtpRef,
+            {
+                otp: newOtp,
+                orderId: String(orderId),
+                verified: false,
+                resendCount: nextResendCount,
+                lastSentAt: now,
+                expiresAt,
+            },
+            { merge: true }
+        );
+
+        return { ok: true, resendCount: nextResendCount, expiresAt };
+    });
+
+    if (!txResult.ok) {
+        throw new HttpsError(txResult.code, txResult.message);
+    }
+
+    const fcmMeta = await sendCustomerOtpPush({
+        db,
+        messaging,
+        customerId: uid,
+        orderId,
+        otp: newOtp,
+        serverTimestamp,
+    });
+
+    return {
+        success: true,
+        orderId,
+        resendCount: txResult.resendCount,
+        expiresAt: txResult.expiresAt,
+        fcmDeliveryStatus: fcmMeta.fcmDeliveryStatus,
+    };
 }
 
 /**
@@ -305,14 +460,14 @@ async function handleClaimOrder(data, context, deps = {}) {
 }
 
 /**
- * Core handler for server-side Delivery OTP verification.
- * Commits failed-attempt increments inside the transaction before throwing outside
- * so the 5-attempt lockout persists properly instead of rolling back.
+ * Core handler for server-side Delivery OTP verification with expiry, invalidation,
+ * and persistent failed-attempt lockout.
  */
 async function handleVerifyDeliveryOtp(data, context, deps = {}) {
     const db = deps.db || admin.firestore();
     const serverTimestamp = deps.serverTimestamp || admin.firestore.FieldValue.serverTimestamp;
     const HttpsError = deps.HttpsError || functions.https.HttpsError;
+    const now = typeof deps.now === "function" ? deps.now() : Date.now();
 
     if (!context?.auth?.uid) {
         throw new HttpsError("unauthenticated", "Authentication required.");
@@ -338,11 +493,24 @@ async function handleVerifyDeliveryOtp(data, context, deps = {}) {
         if (order.deliveryPartnerId !== uid) {
             return { ok: false, code: "permission-denied", message: "Only the assigned partner can complete delivery." };
         }
+        if (order.status === "DELIVERED" || order.deliveryOtpConfirmed === true) {
+            return { ok: false, code: "failed-precondition", message: "Delivery already verified and completed." };
+        }
         if (!["PICKED_UP", "OUT_FOR_DELIVERY"].includes(order.status)) {
             return { ok: false, code: "failed-precondition", message: "Order must be picked up before completion." };
         }
 
         const secretData = secretSnap.exists ? secretSnap.data() : {};
+        if (secretData.invalidated === true || secretData.verifiedAt) {
+            return { ok: false, code: "failed-precondition", message: "OTP has already been invalidated." };
+        }
+        if (typeof secretData.expiresAt === "number" && now > secretData.expiresAt) {
+            if (secretSnap.exists) {
+                tx.update(secretRef, { invalidated: true, expiredAt: serverTimestamp() });
+            }
+            return { ok: false, code: "deadline-exceeded", message: "Delivery OTP has expired. Ask customer to resend OTP." };
+        }
+
         const attempts = secretData.attempts || 0;
         if (attempts >= MAX_OTP_ATTEMPTS) {
             return { ok: false, code: "resource-exhausted", message: "Maximum OTP verification attempts exceeded." };
@@ -372,6 +540,7 @@ async function handleVerifyDeliveryOtp(data, context, deps = {}) {
         });
         if (secretSnap.exists) {
             tx.update(secretRef, {
+                invalidated: true,
                 verifiedAt: serverTimestamp(),
                 verifiedBy: uid,
             });
@@ -415,12 +584,20 @@ exports.verifyDeliveryOtp = functions.https.onCall((data, context) =>
     handleVerifyDeliveryOtp(data, context)
 );
 
+exports.resendDeliveryOtp = functions.https.onCall((data, context) =>
+    handleResendDeliveryOtp(data, context)
+);
+
 exports._handlers = {
     handleOrderCreated,
     handleOrderStatusChanged,
     handleClaimOrder,
     handleVerifyDeliveryOtp,
+    handleResendDeliveryOtp,
     haversineKm,
     MAX_OTP_ATTEMPTS,
     MAX_DISPATCH_RADIUS_KM,
+    OTP_TTL_MS,
+    OTP_RESEND_COOLDOWN_MS,
+    MAX_OTP_RESENDS,
 };

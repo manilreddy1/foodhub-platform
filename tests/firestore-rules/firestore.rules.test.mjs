@@ -242,4 +242,56 @@ describe("FoodHub Firestore Security Rules", () => {
             })
         );
     });
+
+    it("rejects invalid status transition jumps by delivery partners and restaurants", async () => {
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+            await setDoc(doc(ctx.firestore(), "delivery_partners/drv-1"), {
+                partnerId: "drv-1",
+                approvalStatus: "APPROVED",
+                isOnline: true,
+            });
+            await setDoc(doc(ctx.firestore(), "restaurants/rest-1"), {
+                ownerUid: "owner-1",
+                approvalStatus: "APPROVED",
+                approved: true,
+            });
+            await setDoc(doc(ctx.firestore(), "orders/ord-placed"), {
+                customerId: "cust-1",
+                restaurantId: "rest-1",
+                deliveryPartnerId: "drv-1",
+                status: "PLACED",
+                totalAmount: 200,
+            });
+            await setDoc(doc(ctx.firestore(), "orders/ord-ofd"), {
+                customerId: "cust-1",
+                restaurantId: "rest-1",
+                deliveryPartnerId: "drv-1",
+                status: "OUT_FOR_DELIVERY",
+                totalAmount: 200,
+            });
+            await setDoc(doc(ctx.firestore(), "orders/ord-done"), {
+                customerId: "cust-1",
+                restaurantId: "rest-1",
+                deliveryPartnerId: "drv-1",
+                status: "DELIVERED",
+                deliveryOtpConfirmed: true,
+                totalAmount: 200,
+            });
+        });
+
+        const drvDb = testEnv.authenticatedContext("drv-1").firestore();
+        const ownerDb = testEnv.authenticatedContext("owner-1").firestore();
+
+        // Invalid delivery-partner status jumps
+        await assertFails(updateDoc(doc(drvDb, "orders/ord-placed"), { status: "DELIVERED" }));
+        await assertFails(updateDoc(doc(drvDb, "orders/ord-placed"), { status: "CANCELLED" }));
+        await assertFails(updateDoc(doc(drvDb, "orders/ord-ofd"), { status: "PLACED" }));
+        await assertFails(updateDoc(doc(drvDb, "orders/ord-ofd"), { status: "PICKED_UP" }));
+        await assertFails(updateDoc(doc(drvDb, "orders/ord-ofd"), { status: "CANCELLED" }));
+        await assertFails(updateDoc(doc(drvDb, "orders/ord-done"), { status: "OUT_FOR_DELIVERY" }));
+
+        // Invalid restaurant status jumps
+        await assertFails(updateDoc(doc(ownerDb, "orders/ord-placed"), { status: "DELIVERED" }));
+        await assertFails(updateDoc(doc(ownerDb, "orders/ord-done"), { status: "PLACED" }));
+    });
 });

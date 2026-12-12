@@ -311,5 +311,103 @@ describe("Cloud Functions Security & Dispatch Handlers", () => {
         assert.equal(db._store.get("orders/ord-1").status, "DELIVERED");
         assert.equal(db._store.get("orders/ord-1").deliveryOtpConfirmed, true);
         assert.equal(db._store.get("users/cust-1/order_otps/ord-1").verified, true);
+        assert.equal(db._store.get("order_secrets/ord-1").invalidated, true);
+
+        // Reuse after verification is blocked
+        await assert.rejects(
+            () => _handlers.handleVerifyDeliveryOtp({ orderId: "ord-1", otp: "4829" }, { auth: { uid: "drv-1" } }, deps),
+            (err) => err.code === "failed-precondition"
+        );
+    });
+
+    it("tracks FCM OTP delivery failures and enforces resend cooldown, rate limit, and OTP expiry", async () => {
+        let fakeClock = 1_000_000;
+        let nextOtp = 4829;
+        const failingDeps = {
+            ...deps,
+            now: () => fakeClock,
+            randomInt: () => nextOtp,
+            messaging: {
+                async send() {
+                    throw new Error("messaging/registration-token-not-registered");
+                },
+                async sendEachForMulticast() {
+                    return { successCount: 0, failureCount: 0 };
+                },
+            },
+        };
+
+        await _handlers.handleOrderCreated(
+            { data: () => db._store.get("orders/ord-1") },
+            { params: { orderId: "ord-1" } },
+            failingDeps
+        );
+
+        // FCM error is recorded in both order_secrets and user's private order_otps
+        const secretAfterFail = db._store.get("order_secrets/ord-1");
+        const custOtpAfterFail = db._store.get("users/cust-1/order_otps/ord-1");
+        assert.equal(secretAfterFail.fcmDeliveryStatus, "FAILED");
+        assert.match(secretAfterFail.fcmError, /registration-token-not-registered/);
+        assert.equal(custOtpAfterFail.fcmDeliveryStatus, "FAILED");
+
+        // Another user cannot trigger resend
+        await assert.rejects(
+            () => _handlers.handleResendDeliveryOtp({ orderId: "ord-1" }, { auth: { uid: "cust-other" } }, failingDeps),
+            (err) => err.code === "permission-denied"
+        );
+
+        // Resend within cooldown (60s) is rejected
+        fakeClock += 10_000;
+        await assert.rejects(
+            () => _handlers.handleResendDeliveryOtp({ orderId: "ord-1" }, { auth: { uid: "cust-1" } }, failingDeps),
+            (err) => err.code === "resource-exhausted"
+        );
+
+        // Advance past cooldown -> resend rotates OTP & resets attempts
+        fakeClock += _handlers.OTP_RESEND_COOLDOWN_MS + 1000;
+        nextOtp = 7391;
+        const resendRes = await _handlers.handleResendDeliveryOtp(
+            { orderId: "ord-1" },
+            { auth: { uid: "cust-1" } },
+            { ...deps, now: () => fakeClock, randomInt: () => nextOtp }
+        );
+        assert.equal(resendRes.success, true);
+        assert.equal(resendRes.resendCount, 1);
+        assert.equal(resendRes.fcmDeliveryStatus, "SENT");
+        assert.equal(db._store.get("order_secrets/ord-1").deliveryOtp, "7391");
+        assert.equal(db._store.get("users/cust-1/order_otps/ord-1").otp, "7391");
+
+        // Exhaust remaining resends up to MAX_OTP_RESENDS (5)
+        for (let r = 2; r <= _handlers.MAX_OTP_RESENDS; r++) {
+            fakeClock += _handlers.OTP_RESEND_COOLDOWN_MS + 1000;
+            nextOtp = 8000 + r;
+            const res = await _handlers.handleResendDeliveryOtp(
+                { orderId: "ord-1" },
+                { auth: { uid: "cust-1" } },
+                { ...deps, now: () => fakeClock, randomInt: () => nextOtp }
+            );
+            assert.equal(res.resendCount, r);
+        }
+
+        // 6th resend exceeds MAX_OTP_RESENDS
+        fakeClock += _handlers.OTP_RESEND_COOLDOWN_MS + 1000;
+        await assert.rejects(
+            () => _handlers.handleResendDeliveryOtp({ orderId: "ord-1" }, { auth: { uid: "cust-1" } }, { ...deps, now: () => fakeClock }),
+            (err) => err.code === "resource-exhausted"
+        );
+
+        // Expired OTP is rejected and invalidated
+        await _handlers.handleClaimOrder({ orderId: "ord-1" }, { auth: { uid: "drv-1" } }, deps);
+        db._store.set("orders/ord-1", { ...db._store.get("orders/ord-1"), status: "OUT_FOR_DELIVERY" });
+        fakeClock += _handlers.OTP_TTL_MS + 1000;
+        await assert.rejects(
+            () => _handlers.handleVerifyDeliveryOtp(
+                { orderId: "ord-1", otp: String(nextOtp) },
+                { auth: { uid: "drv-1" } },
+                { ...deps, now: () => fakeClock }
+            ),
+            (err) => err.code === "deadline-exceeded"
+        );
+        assert.equal(db._store.get("order_secrets/ord-1").invalidated, true);
     });
 });
