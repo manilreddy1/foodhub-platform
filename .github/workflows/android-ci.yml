@@ -45,10 +45,11 @@ jobs:
           node-version: "22"
 
       - name: Install rules test dependencies
-        run: npm --prefix tests/firestore-rules install
+        working-directory: tests/firestore-rules
+        run: npm install
 
       - name: Run Firestore Emulator security tests
-        run: npx -y firebase-tools@latest emulators:exec --only firestore --project demo-foodhub "npm --prefix tests/firestore-rules test"
+        run: npx -y firebase-tools@latest emulators:exec --only firestore --project demo-foodhub "node --test tests/firestore-rules/firestore.rules.test.mjs"
 
   build-apps:
     name: Build & Test ${{ matrix.app }}

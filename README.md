@@ -243,8 +243,8 @@ build.bat admin
 
 | Variable | Used By | Description |
 | :--- | :--- | :--- |
-| `MAPS_API_KEY` | Customer App | Google Maps SDK for Android API key injected into `AndroidManifest.xml` and `BuildConfig`. |
-| `GEMINI_API_KEY` | All Android Apps | Optional Gemini API key exposed via `BuildConfig.GEMINI_API_KEY`. |
+| `MAPS_API_KEY` | Customer App | Google Maps SDK for Android API key (restrict by package name + SHA-1 in Google Cloud Console). |
+| `GEMINI_API_KEY` | Backend / Cloud Functions | Optional server-side Gemini API key (never compiled into client APK `BuildConfig`). |
 | `FIREBASE_PROJECT_ID` | All Apps, Scripts, Functions | Your Firebase project ID. |
 | `FIREBASE_PROJECT_NUMBER` | All Apps, `setup_env.py` | Your Firebase project number (GCM/FCM sender ID). |
 | `FIREBASE_API_KEY` | All Apps, `reset_orders.js` | Firebase Web/Android API key. |

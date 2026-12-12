@@ -47,7 +47,6 @@ android {
 
     manifestPlaceholders["MAPS_API_KEY"] = envOrDefault("MAPS_API_KEY")
     buildConfigField("String", "MAPS_API_KEY", envOrDefault("MAPS_API_KEY").asBuildConfigString())
-    buildConfigField("String", "GEMINI_API_KEY", envOrDefault("GEMINI_API_KEY").asBuildConfigString())
     buildConfigField("String", "FIREBASE_CUSTOMER_APP_ID", envOrDefault("FIREBASE_CUSTOMER_APP_ID").asBuildConfigString())
     buildConfigField("String", "FIREBASE_API_KEY", envOrDefault("FIREBASE_API_KEY").asBuildConfigString())
     buildConfigField("String", "FIREBASE_PROJECT_ID", envOrDefault("FIREBASE_PROJECT_ID").asBuildConfigString())
