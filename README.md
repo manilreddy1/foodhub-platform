@@ -9,6 +9,7 @@
 **An end-to-end, open-source, multi-app food delivery ecosystem built with Kotlin, Jetpack Compose, and Firebase.**
 
 [![Repository](https://img.shields.io/badge/GitHub-manilreddy1%2Ffoodhub--platform-181717?style=for-the-badge&logo=github)](https://github.com/manilreddy1/foodhub-platform)
+[![Android CI](https://github.com/manilreddy1/foodhub-platform/actions/workflows/android-ci.yml/badge.svg)](https://github.com/manilreddy1/foodhub-platform/actions/workflows/android-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge&logo=opensourceinitiative&logoColor=white)](./LICENSE)
 [![Stars](https://img.shields.io/github/stars/manilreddy1/foodhub-platform?style=for-the-badge&color=F59E0B)](https://github.com/manilreddy1/foodhub-platform/stargazers)
 [![Issues](https://img.shields.io/github/issues/manilreddy1/foodhub-platform?style=for-the-badge&color=EF4444)](https://github.com/manilreddy1/foodhub-platform/issues)

@@ -1,0 +1,60 @@
+name: Android CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  scripts-check:
+    name: Verify Scripts & Cloud Functions Syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "18"
+
+      - name: Check Python scripts
+        run: python -m py_compile scripts/setup_env.py scripts/build_apps.py scripts/delete_mock_data.py scripts/wipe_db.py
+
+      - name: Check Cloud Functions JS syntax
+        run: |
+          node --check functions/index.js
+          node --check functions/reset_orders.js
+
+  build-apps:
+    name: Build ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [ customer, restaurant, delivery, admin ]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare CI environment from .env.example
+        run: |
+          cp .env.example .env
+          python scripts/setup_env.py --force
+
+      - name: Build ${{ matrix.app }} APK
+        run: python scripts/build_apps.py ${{ matrix.app }} --no-cache

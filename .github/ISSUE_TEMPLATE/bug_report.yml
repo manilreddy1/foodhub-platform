@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a bug in one of the FoodHub apps or Cloud Functions
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Application / Module
+      options:
+        - Customer App (foodhub-customer)
+        - Restaurant Partner App (foodhub-restaurant-partner)
+        - Delivery Partner App (foodhub-delivery-partner)
+        - Admin Control Center (foodhub-admin)
+        - Cloud Functions / Scripts
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: Clear and concise summary of what happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. Observe error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Device / Android Version
+      placeholder: e.g., Pixel 8 Emulator (Android 14) / Physical Device (Android 13)

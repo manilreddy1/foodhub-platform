@@ -1,0 +1,34 @@
+name: Feature Request
+description: Suggest a new feature or improvement for FoodHub Platform
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Target Application / Module
+      options:
+        - Customer App (foodhub-customer)
+        - Restaurant Partner App (foodhub-restaurant-partner)
+        - Delivery Partner App (foodhub-delivery-partner)
+        - Admin Control Center (foodhub-admin)
+        - Cloud Functions / Tooling
+        - Whole Ecosystem
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What problem does this feature solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: How should this work from a user or developer perspective?
+    validations:
+      required: true
