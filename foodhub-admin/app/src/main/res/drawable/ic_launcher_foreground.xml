@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer Shield / Plate Boundary -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,24 C38,24 28,34 28,50 C28,68 44,80 54,84 C64,80 80,68 80,50 C80,34 70,24 54,24 Z M54,78 C47,74 34,64 34,50 C34,38 42,30 54,30 C66,30 74,38 74,50 C74,64 61,74 54,78 Z" />
+    <!-- Chef Hat / Crown Motif inside -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M44,42 C42,42 40,44 40,46 C40,48 41,49.5 43,50 L43,58 L65,58 L65,50 C67,49.5 68,48 68,46 C68,44 66,42 64,42 C63.5,42 63,42.2 62.5,42.4 C61.5,40 59,38 56,38 C54.5,38 53.2,38.5 52.2,39.4 C51.2,38.5 49.9,38 48.4,38 C45.4,38 42.9,40 41.9,42.4 C41.4,42.2 40.9,42 40.4,42 Z" />
+    <!-- Bar Graph / Chart overlay at bottom -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42,68 L46,68 L46,62 L42,62 Z M50,68 L54,68 L54,58 L50,58 Z M58,68 L62,68 L62,60 L58,60 Z" />
+</vector>

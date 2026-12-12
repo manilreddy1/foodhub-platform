@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="FoodHub Platform Banner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="55%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FF6B2C"/>
+      <stop offset="100%" stop-color="#FF9F43"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="300" rx="20" fill="url(#bg)"/>
+  <circle cx="1050" cy="60" r="140" fill="#FF6B2C" opacity="0.08"/>
+  <circle cx="140" cy="260" r="110" fill="#38BDF8" opacity="0.07"/>
+
+  <!-- Brand Mark -->
+  <rect x="72" y="76" width="96" height="96" rx="24" fill="url(#accent)"/>
+  <path d="M100 104h40c4 0 7 3 7 7v10c0 14-10 25-24 27v14h12a4 4 0 0 1 0 8h-30a4 4 0 0 1 0-8h12v-14c-14-2-24-13-24-27v-10c0-4 3-7 7-7zm8 12v5c0 9 7 16 12 16s12-7 12-16v-5h-24z" fill="#FFFFFF"/>
+
+  <!-- Title & Subtitle -->
+  <text x="194" y="118" font-family="Segoe UI, Inter, system-ui, -apple-system, sans-serif" font-size="46" font-weight="800" fill="#FFFFFF">FoodHub Platform</text>
+  <text x="194" y="158" font-family="Segoe UI, Inter, system-ui, -apple-system, sans-serif" font-size="21" font-weight="500" fill="#CBD5E1">4-App Android Food Delivery Ecosystem  •  Kotlin  •  Jetpack Compose  •  Firebase</text>
+
+  <!-- App Pills -->
+  <g transform="translate(72, 206)" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="15" font-weight="600">
+    <rect x="0" y="0" width="188" height="42" rx="10" fill="#1E293B" stroke="#FF6B2C" stroke-width="1.5"/>
+    <text x="94" y="26" text-anchor="middle" fill="#F8FAFC">Customer App</text>
+
+    <rect x="206" y="0" width="224" height="42" rx="10" fill="#1E293B" stroke="#10B981" stroke-width="1.5"/>
+    <text x="318" y="26" text-anchor="middle" fill="#F8FAFC">Restaurant Partner</text>
+
+    <rect x="448" y="0" width="214" height="42" rx="10" fill="#1E293B" stroke="#38BDF8" stroke-width="1.5"/>
+    <text x="555" y="26" text-anchor="middle" fill="#F8FAFC">Delivery Partner</text>
+
+    <rect x="680" y="0" width="198" height="42" rx="10" fill="#1E293B" stroke="#A855F7" stroke-width="1.5"/>
+    <text x="779" y="26" text-anchor="middle" fill="#F8FAFC">Admin Center</text>
+
+    <rect x="896" y="0" width="160" height="42" rx="10" fill="#1E293B" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="976" y="26" text-anchor="middle" fill="#F8FAFC">Cloud Functions</text>
+  </g>
+</svg>

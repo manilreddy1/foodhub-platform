@@ -1,0 +1,56 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    // Authenticated reads across collections; deletions restricted to admins
+    match /{document=**} {
+      allow read: if isAuthenticated();
+      allow delete: if isAdmin();
+    }
+
+    match /customers/{userId} {
+      allow write: if isAuthenticated() && request.auth.uid == userId;
+    }
+
+    match /users/{userId} {
+      allow write: if isAuthenticated() && request.auth.uid == userId;
+    }
+
+    match /restaurants/{restaurantId} {
+      allow create, update: if isAuthenticated();
+      match /menu/{menuId} {
+        allow create, update: if isAuthenticated();
+      }
+      match /reviews/{reviewId} {
+        allow create, update: if isAuthenticated();
+      }
+    }
+
+    match /partners/{partnerId} {
+      allow create, update: if isAuthenticated();
+    }
+
+    match /deliveryPartners/{partnerId} {
+      allow create, update: if isAuthenticated();
+    }
+
+    match /delivery_partners/{partnerId} {
+      allow create, update: if isAuthenticated();
+    }
+
+    match /orders/{orderId} {
+      allow create, update: if isAuthenticated();
+      match /chats/{messageId} {
+        allow create, update: if isAuthenticated();
+      }
+    }
+  }
+}

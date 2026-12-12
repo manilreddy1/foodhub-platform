@@ -1,0 +1,6 @@
+{
+  "name": "FoodHub Restaurant Partner",
+  "description": "Comprehensive restaurant partner application for FoodHub platform managing registrations, profile, menu inventory, realtime order processing, analytics, payouts, dark mode, and customer reviews.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="FoodHub Admin Icon">
+  <defs>
+    <linearGradient id="admBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1B4B"/>
+      <stop offset="100%" stop-color="#4C1D95"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#admBg)"/>
+  <path d="M64 24L30 39v24c0 22.5 14.5 43.2 34 49 19.5-5.8 34-26.5 34-49V39L64 24z" fill="none" stroke="#FF6B2C" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M51 64l9 9 18-19" fill="none" stroke="#38BDF8" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

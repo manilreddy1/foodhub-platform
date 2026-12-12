@@ -1,0 +1,6 @@
+{
+  "name": "FoodHub Customer",
+  "description": "Production-ready food delivery app integrated with Firebase, Firestore foodhub_database, live order tracking, food customization, coupons, and digital wallet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

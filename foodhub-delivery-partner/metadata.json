@@ -1,0 +1,6 @@
+{
+  "name": "FoodHub Delivery Partner",
+  "description": "Production-grade Delivery Partner app with Firebase Firestore sync, real-time GPS tracking, KYC, live order execution, and earnings dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "FoodHub Admin",
+  "description": "Production-Grade Swiggy-style Admin Dashboard for FoodHub multi-app ecosystem.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
