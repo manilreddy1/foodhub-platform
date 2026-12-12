@@ -510,8 +510,25 @@ class FirebaseService(context: Context? = null) {
             if (snapshot != null && snapshot.exists()) {
                 val rawOrder = parseOrderFromDoc(snapshot)
                 if (rawOrder != null) {
-                    localOrdersMap[orderId] = rawOrder
-                    trySend(rawOrder)
+                    val uid = auth.currentUser?.uid
+                    if (!uid.isNullOrBlank()) {
+                        fs.collection("users").document(uid)
+                            .collection("order_otps").document(orderId)
+                            .get()
+                            .addOnSuccessListener { otpDoc ->
+                                val serverOtp = otpDoc?.getString("otp").orEmpty()
+                                val enriched = if (serverOtp.isNotBlank()) rawOrder.copy(deliveryOtp = serverOtp) else rawOrder
+                                localOrdersMap[orderId] = enriched
+                                trySend(enriched)
+                            }
+                            .addOnFailureListener {
+                                localOrdersMap[orderId] = rawOrder
+                                trySend(rawOrder)
+                            }
+                    } else {
+                        localOrdersMap[orderId] = rawOrder
+                        trySend(rawOrder)
+                    }
                 } else {
                     trySend(localOrdersMap[orderId])
                 }

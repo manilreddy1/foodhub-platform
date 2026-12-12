@@ -94,6 +94,12 @@ service cloud.firestore {
       );
 
       allow delete: if isAdmin();
+
+      // Private per-customer delivery OTPs delivered by backend Cloud Functions
+      match /order_otps/{orderId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow write: if false;
+      }
     }
 
     match /customers/{userId} {
@@ -237,10 +243,10 @@ service cloud.firestore {
         let oldStatus = resource.data.status;
         let newStatus = request.resource.data.status;
 
-        // Clients cannot mutate financial totals, ownership, or server-verified OTP flags
+        // Clients cannot mutate financial totals, ownership, partner assignment, or server-verified OTP flags
         let coreUntouched = !changed.hasAny([
-          'customerId', 'restaurantId', 'subtotal', 'totalAmount', 'items',
-          'paymentStatus', 'deliveryOtpConfirmed', 'deliveredAt'
+          'customerId', 'restaurantId', 'deliveryPartnerId', 'subtotal', 'totalAmount', 'items',
+          'paymentStatus', 'deliveryOtp', 'deliveryOtpConfirmed', 'deliveredAt'
         ]);
 
         // 1. Customer can cancel before pickup or submit rating after delivery
@@ -256,27 +262,17 @@ service cloud.firestore {
         let restaurantAllowed = isAuthenticated()
           && isRestaurantOwner(resource.data.get('restaurantId', ''))
           && coreUntouched
-          && !changed.hasAny(['deliveryPartnerId'])
           && (
             (oldStatus == 'PLACED' && newStatus in ['CONFIRMED', 'RESTAURANT_ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'CANCELLED']) ||
             (oldStatus in ['CONFIRMED', 'RESTAURANT_ACCEPTED'] && newStatus in ['PREPARING', 'READY_FOR_PICKUP', 'CANCELLED']) ||
             (oldStatus == 'PREPARING' && newStatus in ['READY_FOR_PICKUP', 'CANCELLED'])
           );
 
-        // 3a. Approved & online delivery partner claiming an open unassigned order
-        let partnerClaim = isPartnerOnlineAndApproved()
-          && coreUntouched
-          && isUnassignedDelivery(resource.data)
-          && oldStatus in ['PLACED', 'READY_FOR_PICKUP']
-          && newStatus in ['PLACED', 'READY_FOR_PICKUP', 'DELIVERY_ASSIGNED']
-          && request.resource.data.deliveryPartnerId == request.auth.uid;
-
-        // 3b. Assigned approved partner updating GPS or pickup/out-for-delivery state.
-        // Completion (DELIVERED + deliveryOtpConfirmed) is restricted to Admin / verifyDeliveryOtp Cloud Function.
+        // 3. Assigned approved partner can update GPS or pickup/out-for-delivery state.
+        // Order claiming (claimOrder) and completion (verifyDeliveryOtp) MUST run through trusted Cloud Functions.
         let partnerProgress = isDeliveryPartner()
           && coreUntouched
           && resource.data.get('deliveryPartnerId', '') == request.auth.uid
-          && request.resource.data.get('deliveryPartnerId', '') == request.auth.uid
           && newStatus != 'DELIVERED'
           && (
             (newStatus == oldStatus && changed.hasOnly(['deliveryPartnerLat', 'deliveryPartnerLng', 'updatedAt'])) ||
@@ -284,7 +280,7 @@ service cloud.firestore {
             (oldStatus == 'PICKED_UP' && newStatus == 'OUT_FOR_DELIVERY')
           );
 
-        return customerAllowed || restaurantAllowed || partnerClaim || partnerProgress;
+        return customerAllowed || restaurantAllowed || partnerProgress;
       }
 
       // Chat messages nested under orders/{orderId}/chats/{messageId}

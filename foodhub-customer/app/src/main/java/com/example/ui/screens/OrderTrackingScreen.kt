@@ -285,7 +285,8 @@ fun OrderTrackingScreen(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 
                                 val cleanId = (currentOrder.id + "otp").filter { it.isDigit() }
-                                val expectedOtp = if (cleanId.length >= 4) cleanId.takeLast(4) else (kotlin.math.abs((currentOrder.id + "otp").hashCode()) % 9000 + 1000).toString()
+                                val fallbackOtp = if (cleanId.length >= 4) cleanId.takeLast(4) else (kotlin.math.abs((currentOrder.id + "otp").hashCode()) % 9000 + 1000).toString()
+                                val expectedOtp = currentOrder.deliveryOtp.ifBlank { fallbackOtp }
 
                                 Text(
                                     text = expectedOtp,

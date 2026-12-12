@@ -2,9 +2,10 @@ const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 const crypto = require("crypto");
 
-admin.initializeApp();
+if (!admin.apps.length) {
+    admin.initializeApp();
+}
 
-const db = admin.firestore();
 const MAX_DISPATCH_RADIUS_KM = 15;
 const MAX_OTP_ATTEMPTS = 5;
 
@@ -24,41 +25,100 @@ function hasValidCoords(lat, lng) {
 }
 
 /**
- * Notify the restaurant when a new order is created and generate a server-side delivery OTP.
+ * Core handler for order creation:
+ * 1) Generates a server-side 4-digit delivery OTP in private `order_secrets/{orderId}`.
+ * 2) Delivers the OTP privately to the customer via `users/{customerId}/order_otps/{orderId}` and FCM.
+ * 3) Notifies the restaurant via FCM.
  */
-exports.onOrderCreated = functions.firestore
-    .document("orders/{orderId}")
-    .onCreate(async (snap, context) => {
-        const order = snap.data() || {};
-        const orderId = context.params.orderId;
-        const restaurantId = order.restaurantId;
+async function handleOrderCreated(snap, context, deps = {}) {
+    const db = deps.db || admin.firestore();
+    const messaging = deps.messaging || admin.messaging();
+    const serverTimestamp = deps.serverTimestamp || admin.firestore.FieldValue.serverTimestamp;
+    const randomInt = deps.randomInt || crypto.randomInt;
 
-        if (!restaurantId || typeof restaurantId !== "string") {
-            console.warn(`Order ${orderId} missing valid restaurantId; skipping.`);
-            return null;
-        }
+    const order = (typeof snap.data === "function" ? snap.data() : snap) || {};
+    const orderId = context?.params?.orderId;
+    const restaurantId = order.restaurantId;
+    const customerId = order.customerId;
 
-        // Generate server-side 4-digit delivery OTP (kept private in order_secrets)
-        const serverOtp = String(crypto.randomInt(1000, 10000));
-        await db.collection("order_secrets").doc(orderId).set({
+    if (!orderId || !restaurantId || typeof restaurantId !== "string") {
+        console.warn(`Order ${orderId} missing valid restaurantId; skipping.`);
+        return null;
+    }
+
+    const serverOtp = String(randomInt(1000, 10000));
+    const writes = [
+        db.collection("order_secrets").doc(orderId).set({
             deliveryOtp: serverOtp,
             attempts: 0,
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
+            createdAt: serverTimestamp(),
+        }),
+    ];
 
-        const restaurantDoc = await db.collection("restaurants").doc(restaurantId).get();
-        if (!restaurantDoc.exists) {
-            console.warn(`Restaurant ${restaurantId} not found for order ${orderId}.`);
-            return null;
+    if (customerId && typeof customerId === "string") {
+        writes.push(
+            db
+                .collection("users")
+                .doc(customerId)
+                .collection("order_otps")
+                .doc(orderId)
+                .set({
+                    otp: serverOtp,
+                    orderId: String(orderId),
+                    verified: false,
+                    createdAt: serverTimestamp(),
+                })
+        );
+    }
+
+    await Promise.all(writes);
+
+    // Send OTP push notification to Customer if registered for FCM
+    if (customerId && typeof customerId === "string") {
+        const customerDoc = await db.collection("users").doc(customerId).get();
+        const customerFcmToken = customerDoc.exists ? customerDoc.data()?.fcmToken : null;
+        if (customerFcmToken) {
+            try {
+                await messaging.send({
+                    notification: {
+                        title: "Your FoodHub Delivery OTP",
+                        body: `Share OTP ${serverOtp} with your delivery partner upon arrival for Order #${orderId}.`,
+                    },
+                    data: {
+                        orderId: String(orderId),
+                        type: "DELIVERY_OTP",
+                        deliveryOtp: serverOtp,
+                    },
+                    token: customerFcmToken,
+                    android: {
+                        priority: "high",
+                        notification: {
+                            channelId: "high_priority_orders",
+                            sound: "default",
+                        },
+                    },
+                });
+            } catch (error) {
+                console.error(`Error sending OTP notification to customer ${customerId}:`, error);
+            }
         }
+    }
 
-        const fcmToken = restaurantDoc.data()?.fcmToken;
-        if (!fcmToken) {
-            console.log(`Restaurant ${restaurantId} has no FCM token registered.`);
-            return null;
-        }
+    // Notify Restaurant
+    const restaurantDoc = await db.collection("restaurants").doc(restaurantId).get();
+    if (!restaurantDoc.exists) {
+        console.warn(`Restaurant ${restaurantId} not found for order ${orderId}.`);
+        return null;
+    }
 
-        const payload = {
+    const fcmToken = restaurantDoc.data()?.fcmToken;
+    if (!fcmToken) {
+        console.log(`Restaurant ${restaurantId} has no FCM token registered.`);
+        return null;
+    }
+
+    try {
+        await messaging.send({
             notification: {
                 title: "New Order Arrived!",
                 body: `Order #${orderId} for ₹${order.totalAmount ?? 0}`,
@@ -75,89 +135,89 @@ exports.onOrderCreated = functions.firestore
                     sound: "default",
                 },
             },
-        };
-
-        try {
-            await admin.messaging().send(payload);
-            console.log(`Pushed notification to restaurant ${restaurantId} for order ${orderId}`);
-        } catch (error) {
-            console.error(`Error pushing notification to restaurant ${restaurantId}:`, error);
-        }
-        return null;
-    });
+        });
+        console.log(`Pushed notification to restaurant ${restaurantId} for order ${orderId}`);
+    } catch (error) {
+        console.error(`Error pushing notification to restaurant ${restaurantId}:`, error);
+    }
+    return { orderId, otpDelivered: Boolean(customerId) };
+}
 
 /**
- * Dispatch FCM delivery offers ONLY to APPROVED + ONLINE partners within MAX_DISPATCH_RADIUS_KM.
+ * Core handler for order status change:
+ * Dispatches FCM delivery offers ONLY to APPROVED + ONLINE partners within MAX_DISPATCH_RADIUS_KM.
  */
-exports.onOrderStatusChanged = functions.firestore
-    .document("orders/{orderId}")
-    .onUpdate(async (change, context) => {
-        const newOrder = change.after.data() || {};
-        const oldOrder = change.before.data() || {};
-        const orderId = context.params.orderId;
+async function handleOrderStatusChanged(change, context, deps = {}) {
+    const db = deps.db || admin.firestore();
+    const messaging = deps.messaging || admin.messaging();
 
-        if (newOrder.status !== "READY_FOR_PICKUP" || oldOrder.status === "READY_FOR_PICKUP") {
-            return null;
-        }
-        if (newOrder.deliveryPartnerId) {
-            return null;
-        }
+    const newOrder = (typeof change.after?.data === "function" ? change.after.data() : change.after) || {};
+    const oldOrder = (typeof change.before?.data === "function" ? change.before.data() : change.before) || {};
+    const orderId = context?.params?.orderId;
 
-        const [canonicalSnap, legacySnap] = await Promise.all([
-            db
-                .collection("delivery_partners")
-                .where("approvalStatus", "==", "APPROVED")
-                .where("isOnline", "==", true)
-                .limit(100)
-                .get(),
-            db
-                .collection("deliveryPartners")
-                .where("approvalStatus", "==", "APPROVED")
-                .where("isOnline", "==", true)
-                .limit(100)
-                .get(),
-        ]);
+    if (newOrder.status !== "READY_FOR_PICKUP" || oldOrder.status === "READY_FOR_PICKUP") {
+        return null;
+    }
+    if (newOrder.deliveryPartnerId) {
+        return null;
+    }
 
-        const partnerMap = new Map();
-        for (const snap of [canonicalSnap, legacySnap]) {
-            snap.forEach((doc) => {
-                if (!partnerMap.has(doc.id)) {
-                    partnerMap.set(doc.id, doc.data() || {});
-                }
-            });
-        }
+    const [canonicalSnap, legacySnap] = await Promise.all([
+        db
+            .collection("delivery_partners")
+            .where("approvalStatus", "==", "APPROVED")
+            .where("isOnline", "==", true)
+            .limit(100)
+            .get(),
+        db
+            .collection("deliveryPartners")
+            .where("approvalStatus", "==", "APPROVED")
+            .where("isOnline", "==", true)
+            .limit(100)
+            .get(),
+    ]);
 
-        const restLat = newOrder.restaurantLat;
-        const restLng = newOrder.restaurantLng;
-        const filterByDistance = hasValidCoords(restLat, restLng);
-
-        const eligible = [];
-        for (const [partnerId, data] of partnerMap.entries()) {
-            const token = typeof data.fcmToken === "string" ? data.fcmToken.trim() : "";
-            if (!token) continue;
-
-            const pLat = data.currentLat ?? data.deliveryPartnerLat;
-            const pLng = data.currentLng ?? data.deliveryPartnerLng;
-            let distanceKm = 0;
-
-            if (filterByDistance && hasValidCoords(pLat, pLng)) {
-                distanceKm = haversineKm(restLat, restLng, pLat, pLng);
-                if (distanceKm > MAX_DISPATCH_RADIUS_KM) {
-                    continue;
-                }
+    const partnerMap = new Map();
+    for (const snap of [canonicalSnap, legacySnap]) {
+        snap.forEach((doc) => {
+            if (!partnerMap.has(doc.id)) {
+                partnerMap.set(doc.id, doc.data() || {});
             }
-            eligible.push({ partnerId, token, distanceKm });
+        });
+    }
+
+    const restLat = newOrder.restaurantLat;
+    const restLng = newOrder.restaurantLng;
+    const filterByDistance = hasValidCoords(restLat, restLng);
+
+    const eligible = [];
+    for (const [partnerId, data] of partnerMap.entries()) {
+        const token = typeof data.fcmToken === "string" ? data.fcmToken.trim() : "";
+        if (!token) continue;
+
+        const pLat = data.currentLat ?? data.deliveryPartnerLat;
+        const pLng = data.currentLng ?? data.deliveryPartnerLng;
+        let distanceKm = 0;
+
+        if (filterByDistance && hasValidCoords(pLat, pLng)) {
+            distanceKm = haversineKm(restLat, restLng, pLat, pLng);
+            if (distanceKm > MAX_DISPATCH_RADIUS_KM) {
+                continue;
+            }
         }
+        eligible.push({ partnerId, token, distanceKm });
+    }
 
-        eligible.sort((a, b) => a.distanceKm - b.distanceKm);
-        const tokens = Array.from(new Set(eligible.slice(0, 25).map((p) => p.token)));
+    eligible.sort((a, b) => a.distanceKm - b.distanceKm);
+    const tokens = Array.from(new Set(eligible.slice(0, 25).map((p) => p.token)));
 
-        if (tokens.length === 0) {
-            console.log(`No nearby approved/online delivery partners found for order ${orderId}.`);
-            return null;
-        }
+    if (tokens.length === 0) {
+        console.log(`No nearby approved/online delivery partners found for order ${orderId}.`);
+        return { dispatchedCount: 0 };
+    }
 
-        const message = {
+    try {
+        const response = await messaging.sendEachForMulticast({
             notification: {
                 title: "New Delivery Request Nearby",
                 body: `Pickup ready at ${newOrder.restaurantName || "Restaurant"} • Order #${orderId}`,
@@ -175,31 +235,33 @@ exports.onOrderStatusChanged = functions.firestore
                 },
             },
             tokens,
-        };
-
-        try {
-            const response = await admin.messaging().sendEachForMulticast(message);
-            console.log(
-                `Dispatched order ${orderId} to ${tokens.length} nearby approved partners (success=${response.successCount}, failure=${response.failureCount})`
-            );
-        } catch (error) {
-            console.error(`Error dispatching delivery offer for order ${orderId}:`, error);
-        }
-        return null;
-    });
+        });
+        console.log(
+            `Dispatched order ${orderId} to ${tokens.length} nearby approved partners (success=${response.successCount}, failure=${response.failureCount})`
+        );
+        return { dispatchedCount: tokens.length, successCount: response.successCount };
+    } catch (error) {
+        console.error(`Error dispatching delivery offer for order ${orderId}:`, error);
+        return { dispatchedCount: 0, error: error.message };
+    }
+}
 
 /**
- * Atomic transactional order claim for approved & online delivery partners.
+ * Core handler for atomic transactional order claiming.
  */
-exports.claimOrder = functions.https.onCall(async (data, context) => {
-    if (!context.auth) {
-        throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+async function handleClaimOrder(data, context, deps = {}) {
+    const db = deps.db || admin.firestore();
+    const serverTimestamp = deps.serverTimestamp || admin.firestore.FieldValue.serverTimestamp;
+    const HttpsError = deps.HttpsError || functions.https.HttpsError;
+
+    if (!context?.auth?.uid) {
+        throw new HttpsError("unauthenticated", "Authentication required.");
     }
 
     const uid = context.auth.uid;
     const orderId = typeof data?.orderId === "string" ? data.orderId.trim() : "";
     if (!orderId) {
-        throw new functions.https.HttpsError("invalid-argument", "orderId is required.");
+        throw new HttpsError("invalid-argument", "orderId is required.");
     }
 
     const [canonicalDoc, legacyDoc] = await Promise.all([
@@ -209,24 +271,24 @@ exports.claimOrder = functions.https.onCall(async (data, context) => {
     const partnerData = canonicalDoc.exists ? canonicalDoc.data() : legacyDoc.exists ? legacyDoc.data() : null;
 
     if (!partnerData || partnerData.approvalStatus !== "APPROVED") {
-        throw new functions.https.HttpsError("permission-denied", "Approved delivery partner profile required.");
+        throw new HttpsError("permission-denied", "Approved delivery partner profile required.");
     }
     if (partnerData.isOnline !== true) {
-        throw new functions.https.HttpsError("failed-precondition", "Partner must be online to claim an order.");
+        throw new HttpsError("failed-precondition", "Partner must be online to claim an order.");
     }
 
     const orderRef = db.collection("orders").doc(orderId);
     return db.runTransaction(async (tx) => {
         const orderSnap = await tx.get(orderRef);
         if (!orderSnap.exists) {
-            throw new functions.https.HttpsError("not-found", "Order not found.");
+            throw new HttpsError("not-found", "Order not found.");
         }
         const order = orderSnap.data() || {};
         if (!["PLACED", "READY_FOR_PICKUP"].includes(order.status)) {
-            throw new functions.https.HttpsError("failed-precondition", "Order is not available for pickup claim.");
+            throw new HttpsError("failed-precondition", "Order is not available for pickup claim.");
         }
         if (order.deliveryPartnerId && order.deliveryPartnerId !== uid) {
-            throw new functions.https.HttpsError("already-exists", "Order already claimed by another partner.");
+            throw new HttpsError("already-exists", "Order already claimed by another partner.");
         }
 
         tx.update(orderRef, {
@@ -234,20 +296,26 @@ exports.claimOrder = functions.https.onCall(async (data, context) => {
             deliveryPartnerName: partnerData.name || "Delivery Partner",
             deliveryPartnerPhone: partnerData.phone || "",
             status: "DELIVERY_ASSIGNED",
-            assignedAt: admin.firestore.FieldValue.serverTimestamp(),
+            assignedAt: serverTimestamp(),
             updatedAt: Date.now(),
         });
 
         return { success: true, orderId, assignedTo: uid };
     });
-});
+}
 
 /**
- * Trusted server-side Delivery OTP verification using Admin SDK.
+ * Core handler for server-side Delivery OTP verification.
+ * Commits failed-attempt increments inside the transaction before throwing outside
+ * so the 5-attempt lockout persists properly instead of rolling back.
  */
-exports.verifyDeliveryOtp = functions.https.onCall(async (data, context) => {
-    if (!context.auth) {
-        throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+async function handleVerifyDeliveryOtp(data, context, deps = {}) {
+    const db = deps.db || admin.firestore();
+    const serverTimestamp = deps.serverTimestamp || admin.firestore.FieldValue.serverTimestamp;
+    const HttpsError = deps.HttpsError || functions.https.HttpsError;
+
+    if (!context?.auth?.uid) {
+        throw new HttpsError("unauthenticated", "Authentication required.");
     }
 
     const uid = context.auth.uid;
@@ -255,53 +323,104 @@ exports.verifyDeliveryOtp = functions.https.onCall(async (data, context) => {
     const submittedOtp = typeof data?.otp === "string" ? data.otp.trim() : "";
 
     if (!orderId || !submittedOtp) {
-        throw new functions.https.HttpsError("invalid-argument", "orderId and otp are required.");
+        throw new HttpsError("invalid-argument", "orderId and otp are required.");
     }
 
     const orderRef = db.collection("orders").doc(orderId);
     const secretRef = db.collection("order_secrets").doc(orderId);
 
-    return db.runTransaction(async (tx) => {
+    const txResult = await db.runTransaction(async (tx) => {
         const [orderSnap, secretSnap] = await Promise.all([tx.get(orderRef), tx.get(secretRef)]);
         if (!orderSnap.exists) {
-            throw new functions.https.HttpsError("not-found", "Order not found.");
+            return { ok: false, code: "not-found", message: "Order not found." };
         }
         const order = orderSnap.data() || {};
         if (order.deliveryPartnerId !== uid) {
-            throw new functions.https.HttpsError("permission-denied", "Only the assigned partner can complete delivery.");
+            return { ok: false, code: "permission-denied", message: "Only the assigned partner can complete delivery." };
         }
         if (!["PICKED_UP", "OUT_FOR_DELIVERY"].includes(order.status)) {
-            throw new functions.https.HttpsError("failed-precondition", "Order must be picked up before completion.");
+            return { ok: false, code: "failed-precondition", message: "Order must be picked up before completion." };
         }
 
         const secretData = secretSnap.exists ? secretSnap.data() : {};
         const attempts = secretData.attempts || 0;
         if (attempts >= MAX_OTP_ATTEMPTS) {
-            throw new functions.https.HttpsError("resource-exhausted", "Maximum OTP verification attempts exceeded.");
+            return { ok: false, code: "resource-exhausted", message: "Maximum OTP verification attempts exceeded." };
         }
 
         const expectedOtp = String(secretData.deliveryOtp || order.deliveryOtp || "").trim();
         if (!expectedOtp || submittedOtp !== expectedOtp) {
+            const nextAttempts = attempts + 1;
             if (secretSnap.exists) {
-                tx.update(secretRef, { attempts: attempts + 1 });
+                tx.update(secretRef, { attempts: nextAttempts });
+            } else {
+                tx.set(secretRef, { deliveryOtp: expectedOtp, attempts: nextAttempts }, { merge: true });
             }
-            throw new functions.https.HttpsError("invalid-argument", "Incorrect delivery OTP.");
+            return {
+                ok: false,
+                code: "invalid-argument",
+                message: `Incorrect delivery OTP. ${Math.max(0, MAX_OTP_ATTEMPTS - nextAttempts)} attempt(s) remaining.`,
+            };
         }
 
         tx.update(orderRef, {
             status: "DELIVERED",
             deliveryOtpConfirmed: true,
             deliveryStatus: "COMPLETED",
-            deliveredAt: admin.firestore.FieldValue.serverTimestamp(),
+            deliveredAt: serverTimestamp(),
             updatedAt: Date.now(),
         });
         if (secretSnap.exists) {
             tx.update(secretRef, {
-                verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
+                verifiedAt: serverTimestamp(),
                 verifiedBy: uid,
             });
         }
+        if (order.customerId) {
+            const customerOtpRef = db
+                .collection("users")
+                .doc(order.customerId)
+                .collection("order_otps")
+                .doc(orderId);
+            tx.set(
+                customerOtpRef,
+                { verified: true, verifiedAt: serverTimestamp() },
+                { merge: true }
+            );
+        }
 
-        return { success: true, orderId, status: "DELIVERED" };
+        return { ok: true, orderId, status: "DELIVERED" };
     });
-});
+
+    if (!txResult.ok) {
+        throw new HttpsError(txResult.code, txResult.message);
+    }
+
+    return { success: true, orderId: txResult.orderId, status: txResult.status };
+}
+
+exports.onOrderCreated = functions.firestore
+    .document("orders/{orderId}")
+    .onCreate((snap, context) => handleOrderCreated(snap, context));
+
+exports.onOrderStatusChanged = functions.firestore
+    .document("orders/{orderId}")
+    .onUpdate((change, context) => handleOrderStatusChanged(change, context));
+
+exports.claimOrder = functions.https.onCall((data, context) =>
+    handleClaimOrder(data, context)
+);
+
+exports.verifyDeliveryOtp = functions.https.onCall((data, context) =>
+    handleVerifyDeliveryOtp(data, context)
+);
+
+exports._handlers = {
+    handleOrderCreated,
+    handleOrderStatusChanged,
+    handleClaimOrder,
+    handleVerifyDeliveryOtp,
+    haversineKm,
+    MAX_OTP_ATTEMPTS,
+    MAX_DISPATCH_RADIUS_KM,
+};

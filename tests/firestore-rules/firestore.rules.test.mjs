@@ -73,7 +73,7 @@ describe("FoodHub Firestore Security Rules", () => {
         );
     });
 
-    it("prevents pending delivery partner applications from claiming or reading open orders", async () => {
+    it("prevents pending delivery partner applications from reading or claiming open orders", async () => {
         await testEnv.withSecurityRulesDisabled(async (ctx) => {
             await setDoc(doc(ctx.firestore(), "orders/ord-open"), {
                 customerId: "cust-a",
@@ -85,7 +85,6 @@ describe("FoodHub Firestore Security Rules", () => {
         });
 
         const attackerDb = testEnv.authenticatedContext("attacker-1").firestore();
-        // Create a PENDING delivery partner application
         await assertSucceeds(
             setDoc(doc(attackerDb, "delivery_partners/attacker-1"), {
                 partnerId: "attacker-1",
@@ -95,7 +94,6 @@ describe("FoodHub Firestore Security Rules", () => {
             })
         );
 
-        // Pending partner MUST NOT read or claim open orders
         await assertFails(getDoc(doc(attackerDb, "orders/ord-open")));
         await assertFails(
             updateDoc(doc(attackerDb, "orders/ord-open"), {
@@ -105,7 +103,7 @@ describe("FoodHub Firestore Security Rules", () => {
         );
     });
 
-    it("isolates orders and nested in-order chats between participants and non-participants", async () => {
+    it("isolates orders, nested in-order chats, and private customer OTPs", async () => {
         await testEnv.withSecurityRulesDisabled(async (ctx) => {
             await setDoc(doc(ctx.firestore(), "orders/ord-1"), {
                 customerId: "cust-a",
@@ -118,12 +116,21 @@ describe("FoodHub Firestore Security Rules", () => {
                 senderId: "cust-a",
                 text: "Please ring the bell",
             });
+            await setDoc(doc(ctx.firestore(), "users/cust-a/order_otps/ord-1"), {
+                otp: "4829",
+                orderId: "ord-1",
+            });
+            await setDoc(doc(ctx.firestore(), "order_secrets/ord-1"), {
+                deliveryOtp: "4829",
+                attempts: 0,
+            });
         });
 
         const custADb = testEnv.authenticatedContext("cust-a").firestore();
         const drvDb = testEnv.authenticatedContext("drv-1").firestore();
         const custBDb = testEnv.authenticatedContext("cust-b").firestore();
 
+        // Nested chats allow participants only
         await assertSucceeds(getDoc(doc(custADb, "orders/ord-1")));
         await assertSucceeds(getDoc(doc(custADb, "orders/ord-1/chats/msg-1")));
         await assertSucceeds(
@@ -132,7 +139,6 @@ describe("FoodHub Firestore Security Rules", () => {
                 text: "On my way!",
             })
         );
-
         await assertFails(getDoc(doc(custBDb, "orders/ord-1")));
         await assertFails(getDoc(doc(custBDb, "orders/ord-1/chats/msg-1")));
         await assertFails(
@@ -141,6 +147,14 @@ describe("FoodHub Firestore Security Rules", () => {
                 text: "Unauthorized message",
             })
         );
+
+        // Customer reads their own OTP; partner & other customers cannot read or write OTPs/secrets
+        await assertSucceeds(getDoc(doc(custADb, "users/cust-a/order_otps/ord-1")));
+        await assertFails(getDoc(doc(drvDb, "users/cust-a/order_otps/ord-1")));
+        await assertFails(getDoc(doc(custBDb, "users/cust-a/order_otps/ord-1")));
+        await assertFails(setDoc(doc(custADb, "users/cust-a/order_otps/ord-1"), { otp: "0000" }));
+        await assertFails(getDoc(doc(custADb, "order_secrets/ord-1")));
+        await assertFails(getDoc(doc(drvDb, "order_secrets/ord-1")));
     });
 
     it("prevents customers from approving restaurants or editing menus", async () => {
@@ -164,7 +178,7 @@ describe("FoodHub Firestore Security Rules", () => {
         await assertSucceeds(updateDoc(doc(adminDb, "restaurants/rest-1"), { approved: true, approvalStatus: "APPROVED" }));
     });
 
-    it("allows approved online partner to claim order and blocks client-asserted DELIVERED status", async () => {
+    it("enforces Cloud Functions for order claiming and delivery OTP completion", async () => {
         await testEnv.withSecurityRulesDisabled(async (ctx) => {
             await setDoc(doc(ctx.firestore(), "delivery_partners/drv-1"), {
                 partnerId: "drv-1",
@@ -189,13 +203,23 @@ describe("FoodHub Firestore Security Rules", () => {
         await assertFails(getDoc(doc(custDb, "delivery_partners/drv-1")));
         await assertSucceeds(getDoc(doc(drvDb, "delivery_partners/drv-1")));
 
-        // Approved & online partner can claim unassigned order and progress to OUT_FOR_DELIVERY
-        await assertSucceeds(
+        // Direct client-side claiming is blocked (must go through claimOrder Cloud Function)
+        await assertFails(
             updateDoc(doc(drvDb, "orders/ord-2"), {
                 deliveryPartnerId: "drv-1",
                 status: "DELIVERY_ASSIGNED",
             })
         );
+
+        // Simulate trusted Admin SDK claim via claimOrder
+        await assertSucceeds(
+            updateDoc(doc(adminDb, "orders/ord-2"), {
+                deliveryPartnerId: "drv-1",
+                status: "DELIVERY_ASSIGNED",
+            })
+        );
+
+        // Assigned approved partner can progress to OUT_FOR_DELIVERY
         await assertSucceeds(
             updateDoc(doc(drvDb, "orders/ord-2"), {
                 status: "OUT_FOR_DELIVERY",

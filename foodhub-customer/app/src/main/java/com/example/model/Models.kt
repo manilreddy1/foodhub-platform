@@ -1,5 +1,6 @@
 package com.example.model
 
+import com.google.firebase.firestore.Exclude
 import java.util.UUID
 
 data class UserProfile(
@@ -150,7 +151,8 @@ data class Order(
     val deliveryPartnerLng: Double = 0.0,
     val isRated: Boolean = false,
     val userRating: Double = 0.0,
-    val userReview: String = ""
+    val userReview: String = "",
+    @get:Exclude val deliveryOtp: String = ""
 )
 
 data class OrderItem(

@@ -24,10 +24,12 @@ jobs:
       - name: Check Python scripts
         run: python -m py_compile scripts/setup_env.py scripts/build_apps.py scripts/delete_mock_data.py scripts/wipe_db.py
 
-      - name: Check Cloud Functions JS syntax
+      - name: Check Cloud Functions JS syntax & unit tests
         run: |
+          npm --prefix functions ci
           node --check functions/index.js
           node --check functions/reset_orders.js
+          node --test functions/test/functions.test.mjs
 
   firestore-rules-test:
     name: Firestore Security Rules Tests
