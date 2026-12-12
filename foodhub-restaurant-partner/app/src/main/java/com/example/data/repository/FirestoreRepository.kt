@@ -610,6 +610,7 @@ class FirestoreRepository(private val context: Context) {
         val registrationMap = hashMapOf<String, Any>(
             "id" to newId,
             "restaurantId" to newId,
+            "ownerUid" to newId,
             "name" to name.trim(),
             "restaurantName" to name.trim(),
             "ownerName" to ownerName.trim(),

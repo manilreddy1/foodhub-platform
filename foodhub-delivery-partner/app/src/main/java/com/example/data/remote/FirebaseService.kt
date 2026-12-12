@@ -281,116 +281,147 @@ class FirebaseService(context: Context? = null) {
     private val kycCollection = "kyc_documents"
     private val earningsCollection = "earnings"
 
+    private fun parseOrderRequest(
+        doc: com.google.firebase.firestore.DocumentSnapshot,
+        driverId: String
+    ): OrderRequest? {
+        return try {
+            val statusRaw = doc.get("status")
+            val orderStatusStr = when (statusRaw) {
+                is String -> statusRaw
+                is Map<*, *> -> (statusRaw["name"] ?: statusRaw["name()"] ?: statusRaw["label"])?.toString() ?: "PLACED"
+                else -> "PLACED"
+            }
+            val assignedDriverStr = doc.getString("deliveryPartnerId")
+
+            val isReadyForPickup = orderStatusStr == "READY_FOR_PICKUP" || orderStatusStr == "PLACED"
+            val isUnassigned = assignedDriverStr.isNullOrBlank()
+            val isAvailable = isReadyForPickup && isUnassigned
+            val isAssignedToMe = assignedDriverStr != null && assignedDriverStr == driverId
+            val isActive = orderStatusStr != "DELIVERED" && orderStatusStr != "CANCELLED"
+
+            if (!(isAvailable || isAssignedToMe) || !isActive) {
+                return null
+            }
+
+            val statusEnum = try {
+                OrderStatus.valueOf(orderStatusStr)
+            } catch (e: Exception) {
+                OrderStatus.PLACED
+            }
+
+            val fetchedPickupCode = doc.getString("pickupCode")
+                ?: doc.getString("pickup_code")
+                ?: doc.getString("restaurantOtp")
+                ?: doc.getString("restaurant_code")
+                ?: doc.getString("otp")
+                ?: run {
+                    val cleanId = doc.id.filter { it.isDigit() }
+                    if (cleanId.length >= 4) cleanId.takeLast(4)
+                    else (kotlin.math.abs(doc.id.hashCode()) % 9000 + 1000).toString()
+                }
+
+            val fetchedDeliveryOtp = doc.getString("deliveryOtp")
+                ?: doc.getString("delivery_otp")
+                ?: doc.getString("customerOtp")
+                ?: doc.getString("otp")
+                ?: run {
+                    val cleanId = (doc.id + "otp").filter { it.isDigit() }
+                    if (cleanId.length >= 4) cleanId.takeLast(4)
+                    else (kotlin.math.abs((doc.id + "otp").hashCode()) % 9000 + 1000).toString()
+                }
+
+            OrderRequest(
+                id = doc.id,
+                orderNumber = doc.getString("orderNumber") ?: "FH-${doc.id.takeLast(4)}",
+                customerName = doc.getString("customerName") ?: "Customer",
+                customerPhone = doc.getString("customerPhone") ?: "+91 98765 00000",
+                customerAddress = run {
+                    val rawAddress = doc.get("deliveryAddress")
+                    when (rawAddress) {
+                        is String -> rawAddress
+                        is Map<*, *> -> (rawAddress["formattedAddress"] ?: rawAddress["fullAddress"] ?: rawAddress["address"])?.toString() ?: "Customer Address"
+                        else -> doc.getString("customerAddress") ?: "Customer Address"
+                    }
+                },
+                customerLat = doc.getDouble("customerLat") ?: 12.9716,
+                customerLng = doc.getDouble("customerLng") ?: 77.5946,
+                restaurantName = doc.getString("restaurantName") ?: "FoodHub Restaurant",
+                restaurantPhone = doc.getString("restaurantPhone") ?: "+91 80 4920 1820",
+                restaurantAddress = doc.getString("restaurantAddress") ?: "Restaurant Address",
+                restaurantLat = doc.getDouble("restaurantLat") ?: 12.9352,
+                restaurantLng = doc.getDouble("restaurantLng") ?: 77.6245,
+                items = parseItems(doc.get("items")),
+                totalAmount = doc.getDouble("totalAmount") ?: 0.0,
+                deliveryFee = doc.getDouble("deliveryFee")?.takeIf { it > 0 } ?: 30.0,
+                tip = doc.getDouble("tip") ?: 0.0,
+                distanceKm = doc.getDouble("distanceKm") ?: 0.0,
+                status = statusEnum,
+                pickupCode = fetchedPickupCode,
+                deliveryOtp = fetchedDeliveryOtp,
+                deliveryPartnerId = assignedDriverStr
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun observeAvailableOrders(driverId: String = currentUserId ?: "PARTNER_ACTIVE"): Flow<List<OrderRequest>> = callbackFlow {
         val fs = firestore
+        val openOrdersMap = java.util.concurrent.ConcurrentHashMap<String, OrderRequest>()
+        val assignedOrdersMap = java.util.concurrent.ConcurrentHashMap<String, OrderRequest>()
+        val twentyFourHoursAgo = System.currentTimeMillis() - (24L * 60L * 60L * 1000L)
 
+        fun emitMerged() {
+            val combined = LinkedHashMap<String, OrderRequest>()
+            openOrdersMap.forEach { (id, req) -> combined[id] = req }
+            assignedOrdersMap.forEach { (id, req) -> combined[id] = req }
+            trySend(combined.values.toList())
+        }
 
-
-        var listener: ListenerRegistration? = null
+        var openListener: ListenerRegistration? = null
+        var assignedListener: ListenerRegistration? = null
         try {
-            val twentyFourHoursAgo = System.currentTimeMillis() - (24L * 60L * 60L * 1000L)
-            listener = fs.collection(ordersCollection)
-                .whereGreaterThan("createdAt", twentyFourHoursAgo)
+            // Scoped queries aligned with Firestore security rules
+            openListener = fs.collection(ordersCollection)
+                .whereIn("status", listOf("PLACED", "READY_FOR_PICKUP"))
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
-                        Log.w(tag, "Observe orders error: ${error.message}")
-                        trySend(emptyList())
+                        Log.w(tag, "Observe open orders error: ${error.message}")
                         return@addSnapshotListener
                     }
-
-                    if (snapshot == null || snapshot.isEmpty) {
-                        trySend(emptyList())
-                    } else {
-                        val orders = snapshot.documents.mapNotNull { doc ->
-                            try {
-                                val statusRaw = doc.get("status")
-                                val orderStatusStr = when (statusRaw) {
-                                    is String -> statusRaw
-                                    is Map<*, *> -> (statusRaw["name"] ?: statusRaw["name()"] ?: statusRaw["label"])?.toString() ?: "PLACED"
-                                    else -> "PLACED"
-                                }
-                                val assignedDriverStr = doc.getString("deliveryPartnerId")
-
-                                val isReadyForPickup = orderStatusStr == "READY_FOR_PICKUP" || orderStatusStr == "PLACED"
-                                val isUnassigned = assignedDriverStr.isNullOrBlank()
-                                val isAvailable = isReadyForPickup && isUnassigned
-                                val isAssignedToMe = assignedDriverStr != null && assignedDriverStr == driverId
-                                val isActive = orderStatusStr != "DELIVERED" && orderStatusStr != "CANCELLED"
-
-                                if ((isAvailable || isAssignedToMe) && isActive) {
-                                    val statusEnum = try {
-                                        OrderStatus.valueOf(orderStatusStr)
-                                    } catch (e: Exception) {
-                                        OrderStatus.PLACED
-                                    }
-
-                                    val fetchedPickupCode = doc.getString("pickupCode")
-                                        ?: doc.getString("pickup_code")
-                                        ?: doc.getString("restaurantOtp")
-                                        ?: doc.getString("restaurant_code")
-                                        ?: doc.getString("otp")
-                                        ?: run {
-                                            val cleanId = doc.id.filter { it.isDigit() }
-                                            if (cleanId.length >= 4) cleanId.takeLast(4)
-                                            else (kotlin.math.abs(doc.id.hashCode()) % 9000 + 1000).toString()
-                                        }
-
-                                    val fetchedDeliveryOtp = doc.getString("deliveryOtp")
-                                        ?: doc.getString("delivery_otp")
-                                        ?: doc.getString("customerOtp")
-                                        ?: doc.getString("otp")
-                                        ?: run {
-                                            val cleanId = (doc.id + "otp").filter { it.isDigit() }
-                                            if (cleanId.length >= 4) cleanId.takeLast(4)
-                                            else (kotlin.math.abs((doc.id + "otp").hashCode()) % 9000 + 1000).toString()
-                                        }
-
-                                    OrderRequest(
-                                        id = doc.id,
-                                        orderNumber = doc.getString("orderNumber") ?: "FH-${doc.id.takeLast(4)}",
-                                        customerName = doc.getString("customerName") ?: "Customer",
-                                        customerPhone = doc.getString("customerPhone") ?: "+91 98765 00000",
-                                        customerAddress = run {
-                                            val rawAddress = doc.get("deliveryAddress")
-                                            when (rawAddress) {
-                                                is String -> rawAddress
-                                                is Map<*, *> -> (rawAddress["formattedAddress"] ?: rawAddress["fullAddress"] ?: rawAddress["address"])?.toString() ?: "Customer Address"
-                                                else -> doc.getString("customerAddress") ?: "Customer Address"
-                                            }
-                                        },
-                                        customerLat = doc.getDouble("customerLat") ?: 12.9716,
-                                        customerLng = doc.getDouble("customerLng") ?: 77.5946,
-                                        restaurantName = doc.getString("restaurantName") ?: "FoodHub Restaurant",
-                                        restaurantPhone = doc.getString("restaurantPhone") ?: "+91 80 4920 1820",
-                                        restaurantAddress = doc.getString("restaurantAddress") ?: "Restaurant Address",
-                                        restaurantLat = doc.getDouble("restaurantLat") ?: 12.9352,
-                                        restaurantLng = doc.getDouble("restaurantLng") ?: 77.6245,
-                                        items = parseItems(doc.get("items")),
-                                        totalAmount = doc.getDouble("totalAmount") ?: 0.0,
-                                        deliveryFee = doc.getDouble("deliveryFee")?.takeIf { it > 0 } ?: 30.0,
-                                        tip = doc.getDouble("tip") ?: 0.0,
-                                        distanceKm = doc.getDouble("distanceKm") ?: 0.0,
-                                        status = statusEnum,
-                                        pickupCode = fetchedPickupCode,
-                                        deliveryOtp = fetchedDeliveryOtp,
-                                        deliveryPartnerId = assignedDriverStr
-                                    )
-                                } else {
-                                    null
-                                }
-                            } catch (e: Exception) {
-                                null
-                            }
+                    openOrdersMap.clear()
+                    snapshot?.documents?.forEach { doc ->
+                        val createdAt = doc.getLong("createdAt") ?: 0L
+                        if (createdAt == 0L || createdAt > twentyFourHoursAgo) {
+                            parseOrderRequest(doc, driverId)?.let { openOrdersMap[doc.id] = it }
                         }
-                        trySend(orders)
                     }
+                    emitMerged()
+                }
+
+            assignedListener = fs.collection(ordersCollection)
+                .whereEqualTo("deliveryPartnerId", driverId)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w(tag, "Observe assigned orders error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    assignedOrdersMap.clear()
+                    snapshot?.documents?.forEach { doc ->
+                        parseOrderRequest(doc, driverId)?.let { assignedOrdersMap[doc.id] = it }
+                    }
+                    emitMerged()
                 }
         } catch (e: Throwable) {
             Log.w(tag, "Firestore listener setup exception: ${e.message}")
             trySend(emptyList())
         }
 
-        awaitClose { listener?.remove() }
+        awaitClose {
+            openListener?.remove()
+            assignedListener?.remove()
+        }
     }
 
     suspend fun acceptOrder(

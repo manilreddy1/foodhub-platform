@@ -2,55 +2,324 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // -------------------------------------------------------------------------
+    // Authentication & Role Helpers (No global wildcard reads)
+    // -------------------------------------------------------------------------
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    function isAdmin() {
-      return isAuthenticated() && request.auth.token.admin == true;
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // Authenticated reads across collections; deletions restricted to admins
-    match /{document=**} {
-      allow read: if isAuthenticated();
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'SUPER_ADMIN' ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true)
+      );
+    }
+
+    function isDeliveryPartner() {
+      return isAuthenticated() && (
+        request.auth.token.role == 'DELIVERY_PARTNER' ||
+        exists(/databases/$(database)/documents/deliveryPartners/$(request.auth.uid)) ||
+        exists(/databases/$(database)/documents/delivery_partners/$(request.auth.uid))
+      );
+    }
+
+    function isRestaurantOwner(restaurantId) {
+      return isAuthenticated() && (
+        request.auth.uid == restaurantId ||
+        (exists(/databases/$(database)/documents/restaurants/$(restaurantId)) &&
+         get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.get('ownerUid', restaurantId) == request.auth.uid)
+      );
+    }
+
+    function isUnassignedDelivery(data) {
+      return !('deliveryPartnerId' in data) ||
+             data.deliveryPartnerId == null ||
+             data.deliveryPartnerId == '';
+    }
+
+    function isOrderParticipant(orderData) {
+      return isAuthenticated() && (
+        orderData.get('customerId', '') == request.auth.uid ||
+        orderData.get('restaurantId', '') == request.auth.uid ||
+        isRestaurantOwner(orderData.get('restaurantId', '')) ||
+        orderData.get('deliveryPartnerId', '') == request.auth.uid
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Users & Customers
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+
+      // Prevent client-side privilege escalation during registration
+      allow create: if isOwner(userId)
+        && request.resource.data.get('isAdmin', false) == false
+        && !(request.resource.data.get('role', 'CUSTOMER') in [
+          'SUPER_ADMIN', 'ADMIN', 'OPS_ADMIN', 'FINANCE_LEAD', 'SUPPORT_LEAD'
+        ]);
+
+      // Users cannot elevate their own role, admin flag, or wallet balance
+      allow update: if isAdmin() || (
+        isOwner(userId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role', 'portal', 'isAdmin', 'walletBalance', 'status'
+        ])
+      );
+
       allow delete: if isAdmin();
     }
 
     match /customers/{userId} {
-      allow write: if isAuthenticated() && request.auth.uid == userId;
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId)
+        && request.resource.data.get('walletBalance', 0) == 0;
+      allow update: if isAdmin() || (
+        isOwner(userId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'walletBalance', 'status'
+        ])
+      );
+      allow delete: if isAdmin();
     }
 
-    match /users/{userId} {
-      allow write: if isAuthenticated() && request.auth.uid == userId;
-    }
-
+    // -------------------------------------------------------------------------
+    // Restaurants, Menus & Reviews
+    // -------------------------------------------------------------------------
     match /restaurants/{restaurantId} {
-      allow create, update: if isAuthenticated();
+      allow read: if isAuthenticated();
+
+      // Restaurants register as PENDING; only admins can approve or set commissions
+      allow create: if isAdmin() || (
+        isOwner(restaurantId)
+        && request.resource.data.get('approved', false) == false
+        && request.resource.data.get('approvalStatus', 'PENDING') in ['PENDING', 'PENDING_REVIEW']
+      );
+
+      allow update: if isAdmin() || (
+        isRestaurantOwner(restaurantId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'approvalStatus', 'approved', 'isApproved', 'adminApprovalStatus', 'commissionRate'
+        ])
+      );
+
+      allow delete: if isAdmin();
+
       match /menu/{menuId} {
-        allow create, update: if isAuthenticated();
+        allow read: if isAuthenticated();
+        allow create, update, delete: if isAdmin() || isRestaurantOwner(restaurantId);
       }
+
       match /reviews/{reviewId} {
-        allow create, update: if isAuthenticated();
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated()
+          && request.resource.data.get('rating', 0) >= 1
+          && request.resource.data.get('rating', 0) <= 5;
+        allow update, delete: if isAdmin();
       }
     }
 
-    match /partners/{partnerId} {
-      allow create, update: if isAuthenticated();
+    // -------------------------------------------------------------------------
+    // Delivery Partners & KYC Documents (PII & GPS protected)
+    // -------------------------------------------------------------------------
+    function isPartnerSelfOrPhone(partnerId, data) {
+      return isOwner(partnerId) || (
+        isAuthenticated() &&
+        request.auth.token.phone_number != null &&
+        data.get('phone', '').replace(' ', '') == request.auth.token.phone_number
+      );
     }
 
     match /deliveryPartners/{partnerId} {
-      allow create, update: if isAuthenticated();
+      allow read: if isAdmin() || isPartnerSelfOrPhone(partnerId, resource.data);
+      allow create: if isAdmin() || (
+        isOwner(partnerId)
+        && request.resource.data.get('approvalStatus', 'PENDING') == 'PENDING'
+      );
+      allow update: if isAdmin() || (
+        isOwner(partnerId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'approvalStatus', 'approved', 'kycStatus'
+        ])
+      );
+      allow delete: if isAdmin();
     }
 
     match /delivery_partners/{partnerId} {
-      allow create, update: if isAuthenticated();
+      allow read: if isAdmin() || isPartnerSelfOrPhone(partnerId, resource.data);
+      allow create: if isAdmin() || (
+        isOwner(partnerId)
+        && request.resource.data.get('approvalStatus', 'PENDING') == 'PENDING'
+      );
+      allow update: if isAdmin() || (
+        isOwner(partnerId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'approvalStatus', 'approved', 'kycStatus'
+        ])
+      );
+      allow delete: if isAdmin();
     }
 
+    match /kyc_documents/{docId} {
+      allow read: if isAdmin() || isOwner(docId) || (
+        isAuthenticated() && resource.data.get('partnerId', '') == request.auth.uid
+      );
+      allow create: if isAdmin() || (
+        isAuthenticated() &&
+        request.resource.data.get('partnerId', docId) == request.auth.uid
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    match /restaurant_applications/{docId} {
+      allow read: if isAdmin() || isOwner(docId);
+      allow create: if isAdmin() || isOwner(docId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /delivery_partner_applications/{docId} {
+      allow read: if isAdmin() || isOwner(docId);
+      allow create: if isAdmin() || isOwner(docId);
+      allow update, delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Orders & In-Order Chat (Strict Ownership + State-Transition Checks)
+    // -------------------------------------------------------------------------
     match /orders/{orderId} {
-      allow create, update: if isAuthenticated();
-      match /chats/{messageId} {
-        allow create, update: if isAuthenticated();
+      allow read: if isAdmin()
+        || (isAuthenticated() && resource.data.get('customerId', '') == request.auth.uid)
+        || (isAuthenticated() && isRestaurantOwner(resource.data.get('restaurantId', '')))
+        || (isAuthenticated() && resource.data.get('deliveryPartnerId', '') == request.auth.uid)
+        || (isDeliveryPartner() && resource.data.status in ['PLACED', 'READY_FOR_PICKUP']);
+
+      // Only the customer can place an order for themselves in initial PLACED state
+      allow create: if isAuthenticated()
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.get('status', 'PLACED') == 'PLACED'
+        && request.resource.data.get('totalAmount', 0) >= 0
+        && isUnassignedDelivery(request.resource.data);
+
+      allow update: if isAdmin() || isValidOrderUpdate();
+      allow delete: if isAdmin();
+
+      function isValidOrderUpdate() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let oldStatus = resource.data.status;
+        let newStatus = request.resource.data.status;
+
+        // Immutable core commercial & ownership fields for non-admins
+        let coreUntouched = !changed.hasAny([
+          'customerId', 'restaurantId', 'subtotal', 'totalAmount', 'items', 'paymentStatus'
+        ]);
+
+        // 1. Customer can cancel before pickup or submit rating after delivery
+        let customerAllowed = isAuthenticated()
+          && resource.data.customerId == request.auth.uid
+          && coreUntouched
+          && (
+            (newStatus == 'CANCELLED' && oldStatus in ['PLACED', 'CONFIRMED', 'RESTAURANT_ACCEPTED', 'PREPARING']) ||
+            (oldStatus == 'DELIVERED' && newStatus == 'DELIVERED' && changed.hasOnly(['isRated', 'userRating', 'userReview']))
+          );
+
+        // 2. Restaurant owner can progress prep status or cancel before pickup
+        let restaurantAllowed = isAuthenticated()
+          && isRestaurantOwner(resource.data.get('restaurantId', ''))
+          && coreUntouched
+          && !changed.hasAny(['deliveryPartnerId'])
+          && (
+            (oldStatus == 'PLACED' && newStatus in ['CONFIRMED', 'RESTAURANT_ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'CANCELLED']) ||
+            (oldStatus in ['CONFIRMED', 'RESTAURANT_ACCEPTED'] && newStatus in ['PREPARING', 'READY_FOR_PICKUP', 'CANCELLED']) ||
+            (oldStatus == 'PREPARING' && newStatus in ['READY_FOR_PICKUP', 'CANCELLED'])
+          );
+
+        // 3a. Delivery partner claiming an open unassigned order
+        let partnerClaim = isDeliveryPartner()
+          && coreUntouched
+          && isUnassignedDelivery(resource.data)
+          && oldStatus in ['PLACED', 'READY_FOR_PICKUP']
+          && newStatus in ['PLACED', 'READY_FOR_PICKUP', 'DELIVERY_ASSIGNED']
+          && request.resource.data.deliveryPartnerId == request.auth.uid;
+
+        // 3b. Assigned delivery partner updating GPS or delivery state
+        let partnerProgress = isDeliveryPartner()
+          && coreUntouched
+          && resource.data.get('deliveryPartnerId', '') == request.auth.uid
+          && request.resource.data.get('deliveryPartnerId', '') == request.auth.uid
+          && (
+            (newStatus == oldStatus && changed.hasOnly(['deliveryPartnerLat', 'deliveryPartnerLng', 'updatedAt'])) ||
+            (oldStatus in ['PLACED', 'READY_FOR_PICKUP', 'DELIVERY_ASSIGNED'] && newStatus in ['PICKED_UP', 'OUT_FOR_DELIVERY']) ||
+            (oldStatus in ['PICKED_UP', 'OUT_FOR_DELIVERY'] && newStatus == 'OUT_FOR_DELIVERY') ||
+            (oldStatus in ['PICKED_UP', 'OUT_FOR_DELIVERY'] && newStatus == 'DELIVERED' && request.resource.data.get('deliveryOtpConfirmed', false) == true)
+          );
+
+        return customerAllowed || restaurantAllowed || partnerClaim || partnerProgress;
       }
+
+      match /chats/{messageId} {
+        allow read, create: if isAdmin() || isOrderParticipant(
+          get(/databases/$(database)/documents/orders/$(orderId)).data
+        );
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Catalog, Promotions, Support & Admin Operational Collections
+    // -------------------------------------------------------------------------
+    match /offer_banners/{bannerId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /coupons/{couponId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /categories/{categoryId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /cities_zones/{zoneId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /support_tickets/{ticketId} {
+      allow read: if isAdmin() || (
+        isAuthenticated() && resource.data.get('userId', '') == request.auth.uid
+      );
+      allow create: if isAuthenticated() &&
+        request.resource.data.get('userId', request.auth.uid) == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    match /earnings/{earningId} {
+      allow read: if isAdmin() || (
+        isAuthenticated() && resource.data.get('partnerId', '') == request.auth.uid
+      );
+      allow write: if isAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /app_settings/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /fcm_broadcasts/{docId} {
+      allow read, write: if isAdmin();
     }
   }
 }

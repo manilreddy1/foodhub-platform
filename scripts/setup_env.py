@@ -59,9 +59,25 @@ def build_google_services(env: dict[str, str], app_id: str, package_name: str) -
     }
 
 
+def is_placeholder(val: str) -> bool:
+    upper = val.strip().upper()
+    return (
+        not upper
+        or upper.startswith("YOUR_")
+        or "YOUR-FIREBASE-PROJECT-ID" in upper
+        or upper.startswith("1:123456789012:")
+        or upper == "123456789012"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate local Firebase config files from root .env")
     parser.add_argument("--force", action="store_true", help="Overwrite existing google-services.json and .firebaserc")
+    parser.add_argument(
+        "--allow-placeholders",
+        action="store_true",
+        help="Allow placeholder values from .env.example (useful for CI compilation)",
+    )
     args = parser.parse_args()
 
     env = load_env(ENV_PATH)
@@ -78,6 +94,13 @@ def main() -> None:
     missing = [k for k in required if not env.get(k)]
     if missing:
         raise ValueError(f"Missing required keys in .env: {', '.join(missing)}")
+    if not args.allow_placeholders:
+        placeholders = [k for k in required if is_placeholder(env.get(k, ""))]
+        if placeholders:
+            raise ValueError(
+                f"Placeholder values detected in .env for: {', '.join(placeholders)}. "
+                "Replace them with your real Firebase values (or pass --allow-placeholders for CI)."
+            )
 
     apps = [
         ("foodhub-customer/app/google-services.json", env["FIREBASE_CUSTOMER_APP_ID"], "foodeats.com"),

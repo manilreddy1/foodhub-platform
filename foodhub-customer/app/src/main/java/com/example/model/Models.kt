@@ -143,6 +143,7 @@ data class Order(
     val status: OrderStatus = OrderStatus.PLACED,
     val createdAt: Long = System.currentTimeMillis(),
     val estimatedDeliveryMinutes: Int = 30,
+    val deliveryPartnerId: String = "",
     val deliveryPartnerName: String = "",
     val deliveryPartnerPhone: String = "",
     val deliveryPartnerLat: Double = 0.0,

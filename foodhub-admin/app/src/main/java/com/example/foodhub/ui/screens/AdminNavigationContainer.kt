@@ -277,7 +277,7 @@ fun AdminNavigationContainer(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Enter PIN configured in .env or Settings",
+                                text = "Enter your workspace Security PIN configured in Settings",
                                 fontSize = 10.sp,
                                 color = StatusAmber,
                                 fontWeight = FontWeight.Medium

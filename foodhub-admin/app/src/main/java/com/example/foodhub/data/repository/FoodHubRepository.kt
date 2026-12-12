@@ -10,12 +10,14 @@ import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import com.google.firebase.firestore.ListenerRegistration
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,17 +60,19 @@ class FoodHubRepository {
                     .build()
                 user.updateProfile(profileUpdates).await()
 
-                // Store user record in Firestore
-                firestore.collection("users")?.document(user.uid)?.set(
+                // Store user record safely without client-controlled admin privilege escalation
+                firestore.collection("users").document(user.uid).set(
                     mapOf(
                         "uid" to user.uid,
                         "email" to email,
                         "fullName" to fullName,
-                        "role" to role,
-                        "portal" to portal,
+                        "role" to "CUSTOMER",
+                        "requestedRole" to role,
+                        "requestedPortal" to portal,
+                        "isAdmin" to false,
                         "createdAt" to SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
                     )
-                )
+                ).await()
 
                 Result.success(Pair(user.uid, user.email ?: email))
             } else {
@@ -89,6 +93,22 @@ class FoodHubRepository {
         }
     }
 
+    suspend fun verifyAdminAccess(): Boolean {
+        val user = firebaseAuth.currentUser ?: return false
+        return try {
+            val tokenResult = user.getIdToken(false).await()
+            val claims = tokenResult.claims
+            if (claims["admin"] == true || claims["role"] == "SUPER_ADMIN") {
+                return true
+            }
+            val userDoc = firestore.collection("users").document(user.uid).get().await()
+            userDoc.getBoolean("isAdmin") == true
+        } catch (e: Throwable) {
+            Log.w("FoodHubRepository", "verifyAdminAccess check failed: ${e.message}")
+            false
+        }
+    }
+
     fun signOutFirebase() {
         try {
             firebaseAuth.signOut()
@@ -97,7 +117,16 @@ class FoodHubRepository {
         }
     }
 
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val repoJob = SupervisorJob()
+    private val scope = CoroutineScope(Dispatchers.IO + repoJob)
+    private val listenerRegistrations = mutableListOf<ListenerRegistration>()
+
+    fun cleanup() {
+        listenerRegistrations.forEach { it.remove() }
+        listenerRegistrations.clear()
+        gpsSimulationJob?.cancel()
+        repoJob.cancel()
+    }
 
     private val remoteRestaurantsMap = java.util.concurrent.ConcurrentHashMap<String, Restaurant>()
     private val remotePartnersMap = java.util.concurrent.ConcurrentHashMap<String, DeliveryPartner>()
@@ -153,15 +182,15 @@ class FoodHubRepository {
 
         // Listen to Orders across instances
         firestoreInstances.forEach { db ->
-            db.collection("orders").addSnapshotListener { snapshot, error ->
-                if (error == null && snapshot != null && !snapshot.isEmpty) {
+            val reg = db.collection("orders").addSnapshotListener { snapshot, error ->
+                if (error == null && snapshot != null) {
                     val list = snapshot.documents.mapNotNull { doc ->
                         parseOrderDoc(doc)
                     }.sortedByDescending { it.timestamp }
                     _orders.value = list
-                } else if (error == null && snapshot != null && snapshot.isEmpty && _orders.value.isEmpty()) {
-                                    }
+                }
             }
+            listenerRegistrations.add(reg)
         }
 
         // Listen to Restaurants across all databases and collections

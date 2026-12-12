@@ -21,7 +21,7 @@
 ![Android](https://img.shields.io/badge/Android-SDK%2024--36-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Firebase](https://img.shields.io/badge/Firebase-Auth%20%7C%20Firestore%20%7C%20FCM-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)
 ![Google Maps](https://img.shields.io/badge/Google%20Maps-SDK-4285F4?style=for-the-badge&logo=googlemaps&logoColor=white)
-![Node.js](https://img.shields.io/badge/Cloud%20Functions-Node.js%2018-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)
+![Node.js](https://img.shields.io/badge/Cloud%20Functions-Node.js%2022-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)
 ![Python](https://img.shields.io/badge/Tooling-Python%203.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)
 
 </div>
@@ -252,7 +252,31 @@ build.bat admin
 | `FIREBASE_OAUTH_WEB_CLIENT_ID` | `setup_env.py` | OAuth 2.0 Web Client ID from Firebase / Google Cloud Console. |
 | `FIREBASE_*_APP_ID` | `setup_env.py`, Customer App | Android App IDs for Customer, Admin, Delivery, and Restaurant apps. |
 | `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` | All Apps (Release) | Optional release signing keystore configuration. |
-| `ADMIN_DEFAULT_EMAIL`, `ADMIN_DEFAULT_PASSWORD`, `ADMIN_PARTNER_DEMO_PASSWORD`, `ADMIN_SECURITY_PIN`, `ADMIN_MFA_PIN` | Admin App (Optional) | Optional local development defaults for Admin Control Center; leave blank in production so authentication strictly uses Firebase Auth. |
+
+> **Security Note:** Admin authentication strictly uses **Firebase Authentication** and custom claims (`admin == true`) / server-verified `isAdmin` flags rather than client-embedded `BuildConfig` credentials.
+
+---
+
+## Implemented vs. Planned Capabilities
+
+- **Implemented in Client Apps & Rules:**
+  - Multi-app Kotlin + Jetpack Compose UI across Customer, Restaurant Partner, Delivery Partner, and Admin Control Center
+  - Role-based `firestore.rules` with document ownership validation, immutable commercial fields, and order state-transition checks
+  - Customer live bike tracking, delivery OTP handover verification, and in-order chat
+- **Requires Firebase Blaze Plan (Cloud Functions Deployment):**
+  - Automated server-side FCM order alerts (`onOrderCreated`) and delivery partner dispatch (`onOrderStatusChanged`) in `functions/index.js`
+  - Server-side payment gateway webhooks and immutable wallet ledger transactions (currently client/local state only)
+
+---
+
+## Security Rule Testing (Firebase Emulator)
+
+Run automated Firestore access-control tests locally:
+
+```bash
+npm --prefix tests/firestore-rules install
+npx -y firebase-tools@latest emulators:exec --only firestore --project demo-foodhub "npm --prefix tests/firestore-rules test"
+```
 
 ---
 

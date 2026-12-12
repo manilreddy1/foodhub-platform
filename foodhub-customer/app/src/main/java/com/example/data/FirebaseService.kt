@@ -441,6 +441,7 @@ class FirebaseService(context: Context? = null) {
         val orderId = if (order.id.isNotBlank()) order.id else "ord_${System.currentTimeMillis()}"
         val finalOrder = order.copy(
             id = orderId,
+            customerId = auth.currentUser?.uid ?: order.customerId,
             createdAt = if (order.createdAt > 0) order.createdAt else System.currentTimeMillis()
         )
         localOrdersMap[orderId] = finalOrder
@@ -509,46 +510,8 @@ class FirebaseService(context: Context? = null) {
             if (snapshot != null && snapshot.exists()) {
                 val rawOrder = parseOrderFromDoc(snapshot)
                 if (rawOrder != null) {
-                    val partnerId = snapshot.getString("deliveryPartnerId") ?: ""
-                    if (partnerId.isNotBlank()) {
-                        fs.collection("delivery_partners").document(partnerId).get()
-                            .addOnSuccessListener { partnerDoc ->
-                                val updatedOrder = if (partnerDoc != null && partnerDoc.exists()) {
-                                    val partnerName = partnerDoc.getString("name")
-                                        ?: partnerDoc.getString("deliveryPartnerName")
-                                        ?: rawOrder.deliveryPartnerName
-                                    val partnerPhone = partnerDoc.getString("phone")
-                                        ?: partnerDoc.getString("deliveryPartnerPhone")
-                                        ?: rawOrder.deliveryPartnerPhone
-                                    val lat = partnerDoc.getDouble("latitude")
-                                        ?: partnerDoc.getDouble("currentLat")
-                                        ?: partnerDoc.getDouble("deliveryPartnerLat")
-                                        ?: rawOrder.deliveryPartnerLat
-                                    val lng = partnerDoc.getDouble("longitude")
-                                        ?: partnerDoc.getDouble("currentLng")
-                                        ?: partnerDoc.getDouble("deliveryPartnerLng")
-                                        ?: rawOrder.deliveryPartnerLng
-
-                                    rawOrder.copy(
-                                        deliveryPartnerName = partnerName,
-                                        deliveryPartnerPhone = partnerPhone,
-                                        deliveryPartnerLat = lat,
-                                        deliveryPartnerLng = lng
-                                    )
-                                } else {
-                                    rawOrder
-                                }
-                                localOrdersMap[orderId] = updatedOrder
-                                trySend(updatedOrder)
-                            }
-                            .addOnFailureListener {
-                                localOrdersMap[orderId] = rawOrder
-                                trySend(rawOrder)
-                            }
-                    } else {
-                        localOrdersMap[orderId] = rawOrder
-                        trySend(rawOrder)
-                    }
+                    localOrdersMap[orderId] = rawOrder
+                    trySend(rawOrder)
                 } else {
                     trySend(localOrdersMap[orderId])
                 }

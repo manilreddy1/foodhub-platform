@@ -46,11 +46,6 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     buildConfigField("String", "GEMINI_API_KEY", envOrDefault("GEMINI_API_KEY").asBuildConfigString())
-    buildConfigField("String", "ADMIN_DEFAULT_EMAIL", envOrDefault("ADMIN_DEFAULT_EMAIL").asBuildConfigString())
-    buildConfigField("String", "ADMIN_DEFAULT_PASSWORD", envOrDefault("ADMIN_DEFAULT_PASSWORD").asBuildConfigString())
-    buildConfigField("String", "ADMIN_PARTNER_DEMO_PASSWORD", envOrDefault("ADMIN_PARTNER_DEMO_PASSWORD").asBuildConfigString())
-    buildConfigField("String", "ADMIN_SECURITY_PIN", envOrDefault("ADMIN_SECURITY_PIN").asBuildConfigString())
-    buildConfigField("String", "ADMIN_MFA_PIN", envOrDefault("ADMIN_MFA_PIN").asBuildConfigString())
   }
 
   signingConfigs {

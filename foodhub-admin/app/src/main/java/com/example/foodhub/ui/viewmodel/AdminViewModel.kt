@@ -2,7 +2,6 @@ package com.example.foodhub.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.BuildConfig
 import com.example.foodhub.data.model.*
 import com.example.foodhub.data.repository.FoodHubRepository
 import kotlinx.coroutines.flow.*
@@ -12,7 +11,7 @@ class AdminViewModel(
     val repository: FoodHubRepository = FoodHubRepository()
 ) : ViewModel() {
 
-    private val defaultAdminEmail = BuildConfig.ADMIN_DEFAULT_EMAIL.ifBlank { "admin@foodhub.com" }
+    private val defaultAdminEmail = "admin@foodhub.com"
 
     // Current Admin User state & Authentication
     private val _currentUser = MutableStateFlow(
@@ -27,19 +26,6 @@ class AdminViewModel(
 
     private val _isLoggedIn = MutableStateFlow(false)
     val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
-
-    // Optional local dev credentials populated only when configured in root .env
-    private val registeredCredentials = buildMap {
-        if (BuildConfig.ADMIN_DEFAULT_EMAIL.isNotBlank() && BuildConfig.ADMIN_DEFAULT_PASSWORD.isNotBlank()) {
-            put(BuildConfig.ADMIN_DEFAULT_EMAIL, BuildConfig.ADMIN_DEFAULT_PASSWORD)
-            put("admin@foodhub.com", BuildConfig.ADMIN_DEFAULT_PASSWORD)
-        }
-        if (BuildConfig.ADMIN_PARTNER_DEMO_PASSWORD.isNotBlank()) {
-            put("owner@spicestation.com", BuildConfig.ADMIN_PARTNER_DEMO_PASSWORD)
-            put("driver@foodhub.com", BuildConfig.ADMIN_PARTNER_DEMO_PASSWORD)
-            put("customer@foodhub.com", BuildConfig.ADMIN_PARTNER_DEMO_PASSWORD)
-        }
-    }.toMutableMap()
 
     // Strong Auth & Multi-Portal State
     private val _currentPortal = MutableStateFlow("ADMIN_PORTAL") // ADMIN_PORTAL, RESTAURANT_PORTAL, DELIVERY_PORTAL, CUSTOMER_PORTAL
@@ -90,10 +76,10 @@ class AdminViewModel(
     private val _isWorkspaceLocked = MutableStateFlow(false)
     val isWorkspaceLocked: StateFlow<Boolean> = _isWorkspaceLocked.asStateFlow()
 
-    private val _securityPin = MutableStateFlow(BuildConfig.ADMIN_SECURITY_PIN)
+    private val _securityPin = MutableStateFlow("")
     val securityPin: StateFlow<String> = _securityPin.asStateFlow()
 
-    private val _mfaSecurityPin = MutableStateFlow(BuildConfig.ADMIN_MFA_PIN)
+    private val _mfaSecurityPin = MutableStateFlow("")
     val mfaSecurityPin: StateFlow<String> = _mfaSecurityPin.asStateFlow()
 
     private val _mandatory2FAEnabled = MutableStateFlow(false)
@@ -313,32 +299,23 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 val isEmail = cleanId.contains("@") && cleanId.contains(".")
-                var isAuthenticated = false
-                var firebaseUid = ""
-
-                // 1. Check Firebase Auth if available
-                if (isEmail) {
-                    val result = repository.firebaseSignIn(cleanId, passwordOrPin)
-                    if (result.isSuccess) {
-                        isAuthenticated = true
-                        firebaseUid = result.getOrNull()?.first ?: ""
-                    }
+                if (!isEmail) {
+                    _isAuthLoading.value = false
+                    _authError.value = "Please sign in with a valid administrator email address."
+                    return@launch
                 }
 
-                // 2. Fall back to local dev credentials (only when configured in .env)
-                if (!isAuthenticated) {
-                    val key = registeredCredentials.keys.firstOrNull { it.equals(cleanId, ignoreCase = true) }
-                    if (key != null) {
-                        val expectedPass = registeredCredentials[key]
-                        if (!expectedPass.isNullOrBlank() && passwordOrPin == expectedPass) {
-                            isAuthenticated = true
-                        }
-                    }
+                val result = repository.firebaseSignIn(cleanId, passwordOrPin)
+                val firebaseUid = result.getOrNull()?.first ?: ""
+                val isAuthorizedAdmin = if (result.isSuccess) {
+                    if (portal == "ADMIN_PORTAL") repository.verifyAdminAccess() else true
+                } else {
+                    false
                 }
 
                 _isAuthLoading.value = false
 
-                if (!isAuthenticated) {
+                if (result.isFailure) {
                     _failedAttemptsCount.value += 1
                     if (_failedAttemptsCount.value >= 5) {
                         triggerLockout()
@@ -346,6 +323,12 @@ class AdminViewModel(
                     } else {
                         _authError.value = "Invalid email or password. Attempt ${_failedAttemptsCount.value} of 5."
                     }
+                    return@launch
+                }
+
+                if (!isAuthorizedAdmin) {
+                    repository.signOutFirebase()
+                    _authError.value = "Access denied: Admin claim or authorization required."
                     return@launch
                 }
 
@@ -394,41 +377,32 @@ class AdminViewModel(
 
         _isAuthLoading.value = true
         viewModelScope.launch {
-            // Store credentials in cache
-            registeredCredentials[cleanEmail.lowercase()] = pass
-
             val result = repository.firebaseSignUp(cleanEmail, pass, fullName, role, portal)
             _isAuthLoading.value = false
 
             if (result.isSuccess) {
-                _infoSuccessMsg.value = "Account created successfully for $cleanEmail!"
-                _pendingUserEmail.value = cleanEmail
-                _pendingUserRole.value = role
-                _currentPortal.value = portal
-
-                if (_mandatory2FAEnabled.value) {
-                    generateAndSendOtp(cleanEmail, portal)
+                if (portal == "ADMIN_PORTAL") {
+                    // Do not auto-grant admin dashboard access from client registration
+                    repository.signOutFirebase()
+                    _infoSuccessMsg.value = "Account created for $cleanEmail. An existing admin must grant admin privileges via Firebase custom claims before signing in."
                 } else {
-                    completeLogin(portal, cleanEmail, role, result.getOrNull()?.first ?: "")
+                    _infoSuccessMsg.value = "Account created successfully for $cleanEmail!"
+                    _pendingUserEmail.value = cleanEmail
+                    _pendingUserRole.value = role
+                    _currentPortal.value = portal
+                    if (_mandatory2FAEnabled.value) {
+                        generateAndSendOtp(cleanEmail, portal)
+                    } else {
+                        completeLogin(portal, cleanEmail, role, result.getOrNull()?.first ?: "")
+                    }
                 }
                 _authMode.value = "SIGN_IN"
             } else {
                 val err = result.exceptionOrNull()?.message ?: "Sign up failed"
-                if (err.contains("email-already-in-use", ignoreCase = true)) {
-                    _authError.value = "Account with this email already exists. Please Sign In."
+                _authError.value = if (err.contains("email-already-in-use", ignoreCase = true)) {
+                    "Account with this email already exists. Please Sign In."
                 } else {
-                    // Local creation fallback
-                    _infoSuccessMsg.value = "Account registered for $cleanEmail!"
-                    _pendingUserEmail.value = cleanEmail
-                    _pendingUserRole.value = role
-                    _currentPortal.value = portal
-
-                    if (_mandatory2FAEnabled.value) {
-                        generateAndSendOtp(cleanEmail, portal)
-                    } else {
-                        completeLogin(portal, cleanEmail, role, "LOCAL-${System.currentTimeMillis()}")
-                    }
-                    _authMode.value = "SIGN_IN"
+                    "Registration failed: $err"
                 }
             }
         }
@@ -508,9 +482,7 @@ class AdminViewModel(
     }
 
     fun loginAdmin(email: String, role: String) {
-        if (BuildConfig.ADMIN_DEFAULT_PASSWORD.isNotBlank() && !_isAuthLoading.value && !_isLoggedIn.value) {
-            authenticateWithStrongAuth("ADMIN_PORTAL", email, BuildConfig.ADMIN_DEFAULT_PASSWORD, role, bypass2FA = true)
-        }
+        // Admin login must go through Firebase Authentication via authenticateWithStrongAuth.
     }
 
     fun lockWorkspace() {
@@ -555,6 +527,11 @@ class AdminViewModel(
     fun switchRole(newRole: String) {
         _currentUser.value = _currentUser.value.copy(role = newRole)
         repository.logAuditAction("ROLE_SWITCH", "Switched role to $newRole")
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        repository.cleanup()
     }
 
     fun logout() {

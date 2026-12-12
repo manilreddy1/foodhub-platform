@@ -255,7 +255,7 @@ fun PlatformSettingsScreen(viewModel: AdminViewModel) {
                             color = Color.White
                         )
                         Text(
-                            text = "Set the fixed multi-factor authentication code used during login challenges across portal sessions (optional; configurable via root .env).",
+                            text = "Set a session multi-factor authentication code used during login challenges.",
                             fontSize = 11.sp,
                             color = Color(0xFF94A3B8)
                         )

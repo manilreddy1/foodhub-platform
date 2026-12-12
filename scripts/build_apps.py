@@ -94,6 +94,7 @@ def build_app(
     build_type: str,
     clean: bool,
     no_cache: bool,
+    run_tests: bool,
     output_dir: Path,
 ) -> tuple[bool, float, Path | None]:
     app_dir = ROOT_DIR / app.directory
@@ -108,6 +109,8 @@ def build_app(
     if clean:
         cmd.append("clean")
     cmd.append(task)
+    if run_tests:
+        cmd.append(f"test{build_type.capitalize()}UnitTest")
     if no_cache:
         cmd.append("--no-configuration-cache")
 
@@ -161,6 +164,11 @@ def main() -> int:
     )
     parser.add_argument("--clean", action="store_true", help="Run Gradle clean before assembling")
     parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Also run unit tests (testDebugUnitTest / testReleaseUnitTest)",
+    )
+    parser.add_argument(
         "--no-cache",
         action="store_true",
         help="Pass --no-configuration-cache to Gradle",
@@ -189,6 +197,7 @@ def main() -> int:
     targets = resolve_targets(args.targets)
     output_dir = Path(args.output).resolve()
     results: list[tuple[AppTarget, bool, float, Path | None]] = []
+    install_ok = True
 
     for app in targets:
         google_services = ROOT_DIR / app.directory / "app" / "google-services.json"
@@ -202,16 +211,20 @@ def main() -> int:
             build_type=args.type,
             clean=args.clean,
             no_cache=args.no_cache,
+            run_tests=args.test,
             output_dir=output_dir,
         )
-        results.append((app, ok, elapsed, dest_apk))
         if ok and dest_apk and args.install:
-            install_apk(dest_apk, args.serial)
+            if not install_apk(dest_apk, args.serial):
+                print(f"[ERROR] Failed to install {dest_apk.name} via adb.")
+                install_ok = False
+                ok = False
+        results.append((app, ok, elapsed, dest_apk))
 
     print(f"\n{'=' * 72}")
     print(f"BUILD SUMMARY -> Output folder: {output_dir}")
     print(f"{'=' * 72}")
-    all_ok = True
+    all_ok = install_ok
     for app, ok, elapsed, dest_apk in results:
         status = "SUCCESS" if ok else "FAILED"
         if not ok:
