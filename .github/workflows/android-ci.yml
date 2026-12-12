@@ -51,7 +51,7 @@ jobs:
         run: npm install
 
       - name: Run Firestore Emulator security tests
-        run: npx -y firebase-tools@latest emulators:exec --only firestore --project demo-foodhub "node --test tests/firestore-rules/firestore.rules.test.mjs"
+        run: npx -y firebase-tools@latest emulators:exec --only firestore --project demo-foodhub "node --test --test-reporter=spec tests/firestore-rules/firestore.rules.test.mjs"
 
   build-apps:
     name: Build & Test ${{ matrix.app }}

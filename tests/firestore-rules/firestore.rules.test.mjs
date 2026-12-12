@@ -294,4 +294,90 @@ describe("FoodHub Firestore Security Rules", () => {
         await assertFails(updateDoc(doc(ownerDb, "orders/ord-placed"), { status: "DELIVERED" }));
         await assertFails(updateDoc(doc(ownerDb, "orders/ord-done"), { status: "PLACED" }));
     });
+
+    it("enforces immediate access denial upon custom-claim revocation", async () => {
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+            await setDoc(doc(ctx.firestore(), "restaurants/rest-1"), {
+                ownerUid: "owner-1",
+                approvalStatus: "PENDING",
+                approved: false,
+            });
+            await setDoc(doc(ctx.firestore(), "audit_logs/log-1"), {
+                action: "BOOT",
+            });
+            await setDoc(doc(ctx.firestore(), "orders/ord-open"), {
+                customerId: "cust-1",
+                restaurantId: "rest-1",
+                deliveryPartnerId: "",
+                status: "READY_FOR_PICKUP",
+                totalAmount: 180,
+            });
+        });
+
+        // Admin custom claim active -> allowed
+        const activeAdminDb = testEnv.authenticatedContext("adm-revoke", { admin: true }).firestore();
+        await assertSucceeds(getDoc(doc(activeAdminDb, "audit_logs/log-1")));
+
+        // Admin custom claim revoked -> immediately denied
+        const revokedAdminDb = testEnv.authenticatedContext("adm-revoke", { admin: false }).firestore();
+        await assertFails(getDoc(doc(revokedAdminDb, "audit_logs/log-1")));
+        await assertFails(updateDoc(doc(revokedAdminDb, "restaurants/rest-1"), { approved: true }));
+
+        // Delivery partner custom claim active -> can read open orders
+        const activePartnerClaimDb = testEnv.authenticatedContext("drv-claim", { role: "DELIVERY_PARTNER" }).firestore();
+        await assertSucceeds(getDoc(doc(activePartnerClaimDb, "orders/ord-open")));
+
+        // Delivery partner custom claim revoked -> immediately denied
+        const revokedPartnerClaimDb = testEnv.authenticatedContext("drv-claim", {}).firestore();
+        await assertFails(getDoc(doc(revokedPartnerClaimDb, "orders/ord-open")));
+    });
+
+    it("blocks deactivated or offline delivery partners from reading or progressing orders", async () => {
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+            await setDoc(doc(ctx.firestore(), "delivery_partners/drv-1"), {
+                partnerId: "drv-1",
+                approvalStatus: "APPROVED",
+                isOnline: true,
+            });
+            await setDoc(doc(ctx.firestore(), "orders/ord-open"), {
+                customerId: "cust-1",
+                restaurantId: "rest-1",
+                deliveryPartnerId: "",
+                status: "READY_FOR_PICKUP",
+                totalAmount: 220,
+            });
+            await setDoc(doc(ctx.firestore(), "orders/ord-assigned"), {
+                customerId: "cust-1",
+                restaurantId: "rest-1",
+                deliveryPartnerId: "drv-1",
+                status: "DELIVERY_ASSIGNED",
+                totalAmount: 220,
+            });
+        });
+
+        const drvDb = testEnv.authenticatedContext("drv-1", { role: "DELIVERY_PARTNER" }).firestore();
+        const adminDb = testEnv.authenticatedContext("adm-1", { admin: true }).firestore();
+
+        // While APPROVED & online, partner can read open orders
+        await assertSucceeds(getDoc(doc(drvDb, "orders/ord-open")));
+
+        // Partner goes offline -> cannot read open dispatch orders
+        await assertSucceeds(updateDoc(doc(drvDb, "delivery_partners/drv-1"), { isOnline: false }));
+        await assertFails(getDoc(doc(drvDb, "orders/ord-open")));
+
+        // Admin suspends/deactivates partner -> denied even if token still carries old role claim
+        await assertSucceeds(
+            updateDoc(doc(adminDb, "delivery_partners/drv-1"), {
+                approvalStatus: "SUSPENDED",
+                isOnline: true,
+            })
+        );
+        await assertFails(getDoc(doc(drvDb, "orders/ord-open")));
+        await assertFails(updateDoc(doc(drvDb, "orders/ord-assigned"), { status: "PICKED_UP" }));
+
+        // Suspended partner cannot reactivate themselves
+        await assertFails(
+            updateDoc(doc(drvDb, "delivery_partners/drv-1"), { approvalStatus: "APPROVED" })
+        );
+    });
 });

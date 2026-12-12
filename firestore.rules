@@ -15,37 +15,46 @@ service cloud.firestore {
 
     function isAdmin() {
       return isAuthenticated() && (
-        request.auth.token.admin == true ||
-        request.auth.token.role == 'SUPER_ADMIN' ||
+        request.auth.token.get('admin', false) == true ||
+        request.auth.token.get('role', '') == 'SUPER_ADMIN' ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true)
       );
     }
 
     // Delivery partner privileges require either a trusted custom claim OR an
-    // admin-approved partner profile (pending applications never grant access).
+    // admin-approved partner profile (pending/suspended applications never grant access).
     function isApprovedPartnerDoc(col) {
       return exists(/databases/$(database)/documents/$(col)/$(request.auth.uid)) &&
              get(/databases/$(database)/documents/$(col)/$(request.auth.uid)).data.get('approvalStatus', 'PENDING') == 'APPROVED';
     }
 
+    function isDeactivatedPartnerDoc(col) {
+      return exists(/databases/$(database)/documents/$(col)/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/$(col)/$(request.auth.uid)).data.get('approvalStatus', 'PENDING') != 'APPROVED';
+    }
+
     function isDeliveryPartner() {
       return isAuthenticated() && (
-        request.auth.token.role == 'DELIVERY_PARTNER' ||
         isApprovedPartnerDoc('delivery_partners') ||
-        isApprovedPartnerDoc('deliveryPartners')
+        isApprovedPartnerDoc('deliveryPartners') ||
+        (request.auth.token.get('role', '') == 'DELIVERY_PARTNER' &&
+         !isDeactivatedPartnerDoc('delivery_partners') &&
+         !isDeactivatedPartnerDoc('deliveryPartners'))
       );
     }
 
     function isPartnerOnlineAndApproved() {
       return isAuthenticated() && (
-        request.auth.token.role == 'DELIVERY_PARTNER' ||
         (exists(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)) &&
          get(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)).data.get('approvalStatus', 'PENDING') == 'APPROVED' &&
          get(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)).data.get('isOnline', false) == true) ||
         (exists(/databases/$(database)/documents/deliveryPartners/$(request.auth.uid)) &&
          get(/databases/$(database)/documents/deliveryPartners/$(request.auth.uid)).data.get('approvalStatus', 'PENDING') == 'APPROVED' &&
-         get(/databases/$(database)/documents/deliveryPartners/$(request.auth.uid)).data.get('isOnline', false) == true)
+         get(/databases/$(database)/documents/deliveryPartners/$(request.auth.uid)).data.get('isOnline', false) == true) ||
+        (request.auth.token.get('role', '') == 'DELIVERY_PARTNER' &&
+         !isDeactivatedPartnerDoc('delivery_partners') &&
+         !isDeactivatedPartnerDoc('deliveryPartners'))
       );
     }
 
@@ -59,8 +68,8 @@ service cloud.firestore {
 
     function isUnassignedDelivery(data) {
       return !('deliveryPartnerId' in data) ||
-             data.deliveryPartnerId == null ||
-             data.deliveryPartnerId == '';
+             data.get('deliveryPartnerId', null) == null ||
+             data.get('deliveryPartnerId', '') == '';
     }
 
     function isOrderParticipant(orderData) {
@@ -157,8 +166,8 @@ service cloud.firestore {
     function isPartnerSelfOrPhone(partnerId, data) {
       return isOwner(partnerId) || (
         isAuthenticated() &&
-        request.auth.token.phone_number != null &&
-        data.get('phone', '').replace(' ', '') == request.auth.token.phone_number
+        request.auth.token.get('phone_number', '') != '' &&
+        data.get('phone', '').replace(' ', '') == request.auth.token.get('phone_number', '')
       );
     }
 
@@ -225,11 +234,11 @@ service cloud.firestore {
         || (isAuthenticated() && resource.data.get('customerId', '') == request.auth.uid)
         || (isAuthenticated() && isRestaurantOwner(resource.data.get('restaurantId', '')))
         || (isAuthenticated() && resource.data.get('deliveryPartnerId', '') == request.auth.uid)
-        || (isPartnerOnlineAndApproved() && resource.data.status in ['PLACED', 'READY_FOR_PICKUP']);
+        || (isPartnerOnlineAndApproved() && resource.data.get('status', '') in ['PLACED', 'READY_FOR_PICKUP']);
 
       // Only the customer can place an order for themselves in initial PLACED state
       allow create: if isAuthenticated()
-        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.get('customerId', '') == request.auth.uid
         && request.resource.data.get('status', 'PLACED') == 'PLACED'
         && request.resource.data.get('totalAmount', 0) >= 0
         && request.resource.data.get('deliveryOtpConfirmed', false) == false
@@ -240,8 +249,8 @@ service cloud.firestore {
 
       function isValidOrderUpdate() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
-        let oldStatus = resource.data.status;
-        let newStatus = request.resource.data.status;
+        let oldStatus = resource.data.get('status', '');
+        let newStatus = request.resource.data.get('status', '');
 
         // Clients cannot mutate financial totals, ownership, partner assignment, or server-verified OTP flags
         let coreUntouched = !changed.hasAny([
@@ -251,7 +260,7 @@ service cloud.firestore {
 
         // 1. Customer can cancel before pickup or submit rating after delivery
         let customerAllowed = isAuthenticated()
-          && resource.data.customerId == request.auth.uid
+          && resource.data.get('customerId', '') == request.auth.uid
           && coreUntouched
           && (
             (newStatus == 'CANCELLED' && oldStatus in ['PLACED', 'CONFIRMED', 'RESTAURANT_ACCEPTED', 'PREPARING']) ||
